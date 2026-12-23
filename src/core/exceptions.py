@@ -41,6 +41,18 @@ class MigrationError(DataLayerError):
     """Raised when a database schema migration fails."""
 
 
+class InvalidQueryError(KSAAgentError):
+    """Raised when an analytics query has an invalid parameter combination."""
+
+
+class ResourceNotFoundError(KSAAgentError):
+    """Raised when a requested record (e.g. a listing) does not exist."""
+
+
+class TaskQueueError(KSAAgentError):
+    """Raised when a background task cannot be enqueued (broker unavailable)."""
+
+
 class IngestionError(KSAAgentError):
     """Raised when the Sourcing Agent fails to extract listing data."""
 

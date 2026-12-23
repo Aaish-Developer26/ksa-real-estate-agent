@@ -2,12 +2,16 @@
 
 Uses a two-pass approach: deterministic numeric normalization
 (normalizer.py) followed by LLM-based semantic enrichment (prompts.py).
+Listings that cannot be used are dropped with a reason (triage.py) and
+counted in the run's data funnel; checks that need no LLM run first, so
+dropped listings never cost LLM credits.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
@@ -23,7 +27,9 @@ from src.agents.cleaning.normalizer import (
     parse_price_sar,
 )
 from src.agents.cleaning.prompts import build_cleaning_prompt
+from src.agents.cleaning.triage import build_funnel, precheck, scope_check
 from src.core.config import get_settings
+from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, canonical_district
 from src.core.logging_setup import get_logger
 from src.core.state import AgentState, CleanedListing, RawListing
 
@@ -171,19 +177,19 @@ async def _semantic_pass(
 
 
 def _merge_entry(
-    entry: dict[str, Any], semantic: dict[str, Any], normalized_at: str
+    entry: dict[str, Any], semantic: dict[str, Any], district: str, normalized_at: str
 ) -> dict[str, Any]:
     """Merge a deterministic entry with its semantic enrichment result.
 
     Args:
         entry: Deterministic fields for one listing.
         semantic: Semantic enrichment dict for the same listing (may be empty).
+        district: Canonical district already resolved for the listing.
         normalized_at: ISO timestamp to stamp on the merged listing.
 
     Returns:
         A dict matching the CleanedListing schema, ready for validation.
     """
-    district = entry["district"] or semantic.get("inferred_district")
     property_type = entry["property_type"]
     if property_type == "other":
         property_type = semantic.get("inferred_property_type", "other")
@@ -198,33 +204,41 @@ def _merge_entry(
         "property_type": property_type,
         "rera_number": entry["rera_number"],
         "is_waqf": entry["is_waqf"],
-        "is_foreign_ownership_restricted": district is not None
-        and district not in _FOREIGN_OWNERSHIP_APPROVED_ZONES,
+        "is_foreign_ownership_restricted": district not in _FOREIGN_OWNERSHIP_APPROVED_ZONES,
         "normalized_at": normalized_at,
     }
 
 
-def _merge_and_validate(
-    partial: list[dict[str, Any]], semantic_lookup: dict[str, dict[str, Any]]
+def _finalize(
+    survivors: list[dict[str, Any]],
+    semantic_lookup: dict[str, dict[str, Any]],
+    scope: list[str],
+    drops: Counter[str],
 ) -> list[CleanedListing]:
-    """Merge deterministic and semantic results, validating each as CleanedListing.
+    """Resolve districts, apply the run's scope and validate each survivor.
 
     Args:
-        partial: Deterministic per-listing dicts from _deterministic_pass.
-        semantic_lookup: Semantic enrichment dicts keyed by listing_id.
+        survivors: Entries that passed the pre-LLM checks.
+        semantic_lookup: Semantic enrichment keyed by listing_id.
+        scope: The run's canonical districts.
+        drops: Drop counter, updated in place with any new drops.
 
     Returns:
-        List of successfully validated CleanedListing instances. Listings
-        that fail validation are logged and dropped.
+        Validated cleaned listings.
     """
     cleaned: list[CleanedListing] = []
     normalized_at = datetime.now(timezone.utc).isoformat()
-    for entry in partial:
+    for entry in survivors:
         semantic = semantic_lookup.get(entry["listing_id"], {})
-        merged = _merge_entry(entry, semantic, normalized_at)
+        district = entry["district"] or canonical_district(semantic.get("inferred_district"))
+        reason = scope_check(district, scope)
+        if reason is not None or district is None:
+            drops[reason or "unknown_district"] += 1
+            continue
         try:
-            cleaned.append(CleanedListing(**merged))
+            cleaned.append(CleanedListing(**_merge_entry(entry, semantic, district, normalized_at)))
         except ValidationError as exc:
+            drops["failed_validation"] += 1
             logger.warning(
                 "Dropping listing that failed CleanedListing validation",
                 extra={"listing_id": entry["listing_id"], "error": str(exc)},
@@ -235,31 +249,49 @@ def _merge_and_validate(
 async def cleaning_node(state: AgentState) -> dict[str, Any]:
     """Execute the Cleaning Agent node.
 
-    Two-pass cleaning: deterministic normalization first, then
-    LLM-based semantic enrichment.
+    Deterministic normalization and pre-LLM triage (URL, price, area),
+    LLM semantic enrichment for the survivors only, then district /
+    scope resolution and schema validation. Every drop is counted by
+    reason in ``data_funnel``.
 
     Args:
         state: Current AgentState with raw_listings populated.
 
     Returns:
-        Partial state update with cleaned_listings and current_phase.
+        Partial state update with cleaned_listings, data_funnel and
+        current_phase.
     """
-    if not state.raw_listings:
+    found = len(state.raw_listings)
+    if not found:
         logger.warning("No raw listings to clean", extra={"run_id": state.run_id})
-        return {"current_phase": "cleaning_skipped", "cleaned_listings": []}
+        return {
+            "current_phase": "cleaning_skipped",
+            "cleaned_listings": [],
+            "data_funnel": build_funnel(0, 0, Counter()),
+        }
 
-    settings = get_settings()
-    partial = _deterministic_pass(state.raw_listings)
-    semantic_lookup = await _semantic_pass(state.raw_listings, settings.litellm_model)
-    cleaned_listings = _merge_and_validate(partial, semantic_lookup)
+    scope = state.districts or ANALYZE_FALLBACK_DISTRICTS
+    drops: Counter[str] = Counter()
+    survivors: list[dict[str, Any]] = []
+    survivor_raws: list[RawListing] = []
+    for raw, entry in zip(state.raw_listings, _deterministic_pass(state.raw_listings)):
+        reason = precheck(entry)
+        if reason is None:
+            survivors.append(entry)
+            survivor_raws.append(raw)
+        else:
+            drops[reason] += 1
 
-    logger.info(
-        "Cleaning complete",
-        extra={
-            "run_id": state.run_id,
-            "raw_count": len(state.raw_listings),
-            "cleaned_count": len(cleaned_listings),
-            "dropped_count": len(state.raw_listings) - len(cleaned_listings),
-        },
+    # No survivors → no LLM call, no credits spent.
+    semantic_lookup = (
+        await _semantic_pass(survivor_raws, get_settings().litellm_model) if survivors else {}
     )
-    return {"cleaned_listings": cleaned_listings, "current_phase": "cleaning_complete"}
+    cleaned_listings = _finalize(survivors, semantic_lookup, scope, drops)
+    funnel = build_funnel(found, len(cleaned_listings), drops)
+
+    logger.info("Cleaning complete", extra={"run_id": state.run_id, "funnel": funnel})
+    return {
+        "cleaned_listings": cleaned_listings,
+        "data_funnel": funnel,
+        "current_phase": "cleaning_complete",
+    }

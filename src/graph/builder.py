@@ -14,6 +14,7 @@ from src.agents.sourcing.agent import sourcing_node
 from src.core.logging_setup import get_logger
 from src.core.state import AgentState
 from src.graph.checkpointer import get_checkpointer
+from src.graph.report import build_investment_report, build_no_data_report
 from src.graph.router import (
     route_after_analysis,
     route_after_cleaning,
@@ -27,47 +28,29 @@ logger = get_logger(__name__)
 async def report_node(state: AgentState) -> dict[str, Any]:
     """Assemble the final investment report from all agent outputs.
 
-    Combines analysis_summary, compliance_report, and top undervalued
-    listings into a single structured investment report string.
-
     Args:
         state: Fully populated AgentState after all agents complete.
 
     Returns:
         State update with investment_report and current_phase="complete".
     """
-    benchmarks_block = "\n".join(
-        f"  {district}: {value:,.0f}"
-        for district, value in state.district_benchmarks.items()
+    return {"investment_report": build_investment_report(state), "current_phase": "complete"}
+
+
+async def no_data_node(state: AgentState) -> dict[str, Any]:
+    """End a run that has no usable listings without any LLM calls.
+
+    Args:
+        state: State after cleaning, carrying the data funnel.
+
+    Returns:
+        State update with a short report and current_phase="no_data".
+    """
+    logger.warning(
+        "No usable listings — skipping analysis, risk and report",
+        extra={"run_id": state.run_id, "funnel": state.data_funnel},
     )
-    report = f"""
-═══════════════════════════════════════════════════
-RIYADH REAL ESTATE INVESTMENT INTELLIGENCE REPORT
-Run ID: {state.run_id}
-Generated: {state.created_at}
-═══════════════════════════════════════════════════
-
-MARKET ANALYSIS
-───────────────
-{state.analysis_summary}
-
-DISTRICT BENCHMARKS (SAR/m²)
-─────────────────────────────
-{benchmarks_block}
-
-INVESTMENT OPPORTUNITIES
-────────────────────────
-Undervalued listings identified: {len(state.undervalued_listing_ids)}
-Listing IDs: {', '.join(state.undervalued_listing_ids) or 'None'}
-
-COMPLIANCE SUMMARY
-──────────────────
-{state.compliance_report}
-
-TOTAL LISTINGS PROCESSED: {len(state.cleaned_listings)}
-═══════════════════════════════════════════════════
-"""
-    return {"investment_report": report.strip(), "current_phase": "complete"}
+    return {"investment_report": build_no_data_report(state), "current_phase": "no_data"}
 
 
 async def error_node(state: AgentState) -> dict[str, Any]:
@@ -102,7 +85,7 @@ async def error_node(state: AgentState) -> dict[str, Any]:
 def build_graph() -> CompiledStateGraph[Any, Any, Any, Any]:
     """Assemble and compile the full LangGraph agent pipeline.
 
-    Builds a StateGraph with 6 nodes (4 agents + report + error)
+    Builds a StateGraph with 7 nodes (4 agents + report + no-data + error)
     connected by conditional edges via router functions.
 
     Returns:
@@ -116,6 +99,7 @@ def build_graph() -> CompiledStateGraph[Any, Any, Any, Any]:
     graph.add_node("risk_agent", risk_node)
     graph.add_node("report_node", report_node)
     graph.add_node("error_node", error_node)
+    graph.add_node("no_data_node", no_data_node)
 
     graph.set_entry_point("sourcing_agent")
 
@@ -127,7 +111,7 @@ def build_graph() -> CompiledStateGraph[Any, Any, Any, Any]:
     graph.add_conditional_edges(
         "cleaning_agent",
         route_after_cleaning,
-        {"analyst_agent": "analyst_agent", "error_node": "error_node"},
+        {"analyst_agent": "analyst_agent", "no_data_node": "no_data_node", "error_node": "error_node"},
     )
     graph.add_conditional_edges(
         "analyst_agent",
@@ -142,6 +126,7 @@ def build_graph() -> CompiledStateGraph[Any, Any, Any, Any]:
 
     graph.add_edge("report_node", END)
     graph.add_edge("error_node", END)
+    graph.add_edge("no_data_node", END)
 
     checkpointer = get_checkpointer()
     compiled = graph.compile(checkpointer=checkpointer)

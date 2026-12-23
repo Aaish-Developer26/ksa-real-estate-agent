@@ -9,7 +9,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.routes.analysis import router as analysis_router
+from src.api.routes.analytics import router as analytics_router
 from src.api.routes.listings import router as listings_router
+from src.api.routes.runs import router as runs_router
 from src.api.schemas import HealthResponse
 from src.core.config import get_settings
 from src.core.logging_setup import get_logger, setup_logging
@@ -74,7 +76,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=settings.cors_origin_list,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -82,6 +84,8 @@ def create_app() -> FastAPI:
 
     app.include_router(analysis_router)
     app.include_router(listings_router)
+    app.include_router(analytics_router)
+    app.include_router(runs_router)
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     async def health_check() -> HealthResponse:
@@ -128,7 +132,10 @@ def create_app() -> FastAPI:
             "docs": "/docs",
         }
 
-    logger.info("FastAPI application created", extra={"env": settings.app_env})
+    logger.info(
+        "FastAPI application created",
+        extra={"env": settings.app_env, "cors_origins": settings.cors_origin_list},
+    )
     return app
 
 

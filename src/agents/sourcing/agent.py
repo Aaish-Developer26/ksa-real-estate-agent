@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import json
-import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import litellm
 from pydantic import ValidationError
 
 from src.agents.sourcing.prompts import SOURCING_TOOLS, build_sourcing_prompt
 from src.core.config import get_settings
+from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, canonical_district
 from src.core.exceptions import IngestionError
 from src.core.logging_setup import get_logger
 from src.core.state import AgentState, RawListing
@@ -21,152 +23,102 @@ from src.mcp_servers.search_server.server import app as search_app
 
 logger = get_logger(__name__)
 
-DEFAULT_DISTRICTS: list[str] = [
-    "Olaya",
-    "Al_Malqa",
-    "Al_Nakheel",
-    "Al_Rawdah",
-    "KAFD",
-    "Al_Naseem",
-]
+_ID_SEGMENT = re.compile(r"[A-Za-z0-9-]*\d[A-Za-z0-9-]*")
 
-_MOCK_DATA_PATH = Path("data/mock/riyadh_listings.json")
+
+def derive_listing_id(listing_id: str | None, source_url: str | None) -> str | None:
+    """Return a real listing id, never a URL.
+
+    Live sources often echo the URL as the id. A URL (or missing id) is
+    replaced by a stable id from the URL: the last path segment that
+    contains a digit, prefixed by the site (``aqar.sa/…/6182933`` →
+    ``AQAR-6182933``), else a short hash of the URL.
+
+    Args:
+        listing_id: Id as provided by the source or LLM.
+        source_url: Listing URL, if any.
+
+    Returns:
+        A non-URL id, or None if neither input is usable.
+    """
+    candidate = (listing_id or "").strip()
+    if candidate and "://" not in candidate and "/" not in candidate:
+        return candidate
+    url = source_url or (candidate if "://" in candidate else "")
+    if not url:
+        return None
+    parsed = urlparse(url)
+    site = (parsed.hostname or "web").removeprefix("www.").split(".")[0].upper()
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    for segment in reversed(segments):
+        match = _ID_SEGMENT.search(segment.rsplit(".", 1)[0])
+        if match:
+            return f"{site}-{match.group(0).strip('-')}"
+    return f"{site}-{hashlib.sha1(url.encode('utf-8')).hexdigest()[:10]}"
+
+
+def cap_per_district(
+    listings: list[RawListing], max_per_district: int, scope: list[str] | None = None
+) -> list[RawListing]:
+    """Keep at most ``max_per_district`` listings per canonical district.
+
+    With ``scope`` (demo runs) only listings in those districts are kept,
+    like a per-district query. Without it (live results) listings whose
+    location is unknown or outside the run are kept uncapped so cleaning
+    can drop them with an explicit reason.
+
+    Args:
+        listings: Raw listings in source order.
+        max_per_district: Cap per district.
+        scope: Districts to restrict to, or None.
+
+    Returns:
+        The kept listings, source order preserved.
+    """
+    kept: list[RawListing] = []
+    per_district: dict[str, int] = {}
+    for listing in listings:
+        district = canonical_district(listing.raw_location)
+        if scope is not None and district not in scope:
+            continue
+        if district is not None:
+            if per_district.get(district, 0) >= max_per_district:
+                continue
+            per_district[district] = per_district.get(district, 0) + 1
+        kept.append(listing)
+    return kept
 
 
 async def _execute_search_tool(
     tool_name: str,
     tool_args: dict[str, Any],
 ) -> str:
-    """Execute a search tool call.
+    """Execute a search tool call against the live Brave Search API.
 
-    In development mode: returns filtered mock data.
-    In production mode: calls real Brave Search API.
+    Only live runs reach the tool loop; demo runs use the mock fast-path in
+    ``sourcing_node`` and never call tools.
 
     Args:
         tool_name: Name of the tool to execute.
         tool_args: Tool arguments from LLM tool call.
 
     Returns:
-        JSON string of search results.
+        JSON string of search results (empty list on failure or unknown tool).
     """
-    import os
-    import json as _json
+    from src.mcp_servers.search_server.server import _brave_search
 
-    app_env = os.getenv("APP_ENV", "development")
-
-    if app_env != "development":
-        # PRODUCTION: Call real Brave Search API
-        try:
-            from src.mcp_servers.search_server.server import (
-                _brave_search,
-            )
-            if tool_name == "search_real_estate":
-                query = tool_args.get("query", "")
-                count = tool_args.get("count", 10)
-                logger.debug(
-                    "Production search tool call",
-                    extra={
-                        "tool": tool_name,
-                        "query": query,
-                        "count": count,
-                    },
-                )
-                results = await _brave_search(query, count)
-                return _json.dumps(results)
-
-            elif tool_name == "search_market_news":
-                query = tool_args.get("query", "")
-                count = tool_args.get("count", 5)
-                results = await _brave_search(query, count)
-                return _json.dumps(results)
-
-            else:
-                logger.warning(
-                    "Unknown tool in production mode",
-                    extra={"tool_name": tool_name},
-                )
-                return _json.dumps([])
-
-        except Exception as e:
-            logger.error(
-                "Production search tool failed",
-                extra={
-                    "tool": tool_name,
-                    "error": str(e),
-                },
-            )
-            return _json.dumps([])
-
-    else:
-        # DEVELOPMENT: Use mock data fast-path
-        try:
-            from pathlib import Path
-            mock_path = (
-                Path(__file__).parent.parent.parent.parent
-                / "data"
-                / "mock"
-                / "riyadh_listings.json"
-            )
-            with open(mock_path, encoding="utf-8") as f:
-                import json as _json2
-                mock_data = _json2.load(f)
-
-            all_listings = mock_data.get("listings", [])
-            query = tool_args.get("query", "").lower()
-
-            # Filter by district if query contains district name
-            filtered = [
-                lst for lst in all_listings
-                if any(
-                    term in query
-                    for term in [
-                        lst.get("raw_location", "").lower(),
-                        lst.get("listing_id", "").lower(),
-                    ]
-                )
-            ] or all_listings[:10]
-
-            logger.debug(
-                "Mock search tool call",
-                extra={
-                    "tool": tool_name,
-                    "results": len(filtered),
-                },
-            )
-            return _json.dumps(filtered[:10])
-
-        except Exception as e:
-            logger.error(
-                "Mock search tool failed",
-                extra={"error": str(e)},
-            )
-            return _json.dumps([])
-
-
-async def _mock_search_real_estate(query: str) -> str:
-    """Return mock listings whose district appears in the query string.
-
-    Args:
-        query: The search query, expected to mention a district name.
-
-    Returns:
-        A JSON string list of raw listing dicts.
-    """
-
-    def _read_mock_listings() -> list[dict[str, Any]]:
-        with _MOCK_DATA_PATH.open(encoding="utf-8") as handle:
-            data: dict[str, Any] = json.load(handle)
-        return list(data["listings"])
-
-    listings = await asyncio.to_thread(_read_mock_listings)
-    matched = [
-        listing
-        for listing in listings
-        if listing.get("raw_location", "").replace(" ", "_").lower()
-        in query.replace(" ", "_").lower()
-        or query.replace(" ", "_").lower() in listing.get("raw_location", "").replace(" ", "_").lower()
-    ]
-    return json.dumps(matched)
+    default_counts = {"search_real_estate": 10, "search_market_news": 5}
+    if tool_name not in default_counts:
+        logger.warning("Unknown search tool requested", extra={"tool_name": tool_name})
+        return json.dumps([])
+    query = tool_args.get("query", "")
+    count = tool_args.get("count", default_counts[tool_name])
+    try:
+        logger.debug("Live search tool call", extra={"tool": tool_name, "query": query, "count": count})
+        return json.dumps(await _brave_search(query, count))
+    except Exception:
+        logger.error("Live search tool failed", exc_info=True, extra={"tool": tool_name})
+        return json.dumps([])
 
 
 def _strip_code_fences(content: str) -> str:
@@ -210,6 +162,7 @@ def _parse_raw_listings(content: str) -> list[RawListing]:
     for item in items:
         try:
             item.setdefault("scraped_at", datetime.now(timezone.utc).isoformat())
+            item["listing_id"] = derive_listing_id(item.get("listing_id"), item.get("source_url"))
             raw_listings.append(RawListing(**item))
         except (ValidationError, TypeError, AttributeError) as exc:
             logger.warning("Skipping invalid raw listing", extra={"error": str(exc)})
@@ -462,10 +415,16 @@ async def sourcing_node(state: AgentState) -> dict[str, Any]:
         extra={"run_id": state.run_id, "current_phase": state.current_phase},
     )
 
-    use_mock = os.getenv("APP_ENV", "development") == "development"
-    if use_mock:
-        raw_listings = _load_mock_raw_listings()
-        logger.info(f"Mock data fast-path: loaded {len(raw_listings)} listings")
+    # Run parameters (POST /api/v1/runs) travel in graph state; /analyze may omit districts.
+    districts = state.districts or ANALYZE_FALLBACK_DISTRICTS
+    cap = state.max_listings_per_district
+
+    if state.use_mock_data:
+        raw_listings = cap_per_district(_load_mock_raw_listings(), cap, scope=districts)
+        logger.info(
+            "Mock data fast-path",
+            extra={"run_id": state.run_id, "districts": districts, "cap": cap, "listing_count": len(raw_listings)},
+        )
         return {
             "raw_listings": raw_listings,
             "current_phase": "sourcing_complete",
@@ -473,10 +432,18 @@ async def sourcing_node(state: AgentState) -> dict[str, Any]:
         }
 
     settings = get_settings()
+    missing = settings.missing_for_live_runs()
+    if missing:
+        message = f"Live sourcing needs {', '.join(missing)}"
+        logger.error("Sourcing agent cannot run live", extra={"run_id": state.run_id, "missing": missing})
+        return {
+            "current_phase": "sourcing_failed",
+            "errors": [{"phase": "sourcing", "error": message, "run_id": state.run_id}],
+        }
     try:
-        messages = build_sourcing_prompt(DEFAULT_DISTRICTS)
+        messages = build_sourcing_prompt(districts, cap)
         content = await _run_tool_call_loop(messages, settings.litellm_model)
-        raw_listings = _parse_raw_listings(content)
+        raw_listings = cap_per_district(_parse_raw_listings(content), cap)
         logger.info(
             "Sourcing agent completed",
             extra={"run_id": state.run_id, "listing_count": len(raw_listings)},

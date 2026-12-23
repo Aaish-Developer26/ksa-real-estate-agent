@@ -14,6 +14,38 @@ from src.workers.celery_app import celery_app
 logger = get_logger(__name__)
 
 
+async def _record_failure(run_id: str, emitter: Any, message: str) -> dict[str, Any]:
+    """Emit the terminal failure event and mark the run failed; never raises.
+
+    Args:
+        run_id: Run identifier.
+        emitter: The run's ``RunEventEmitter``.
+        message: Failure description.
+
+    Returns:
+        The Celery task result dict for a failed run.
+    """
+    from src.mcp_servers.postgres_server.run_repository import RunRepository
+    from src.workers.run_events import RUN_NODE
+
+    await emitter.emit(RUN_NODE, "failed", message)
+    try:
+        await RunRepository().finish_run(run_id, "failed", message, 0)
+    except Exception:
+        logger.error(
+            "Failed to record run failure in database",
+            exc_info=True,
+            extra={"run_id": run_id},
+        )
+    return {
+        "run_id": run_id,
+        "status": "failed",
+        "current_phase": "failed",
+        "investment_report": None,
+        "error": message,
+    }
+
+
 async def _run_pipeline_async(
     run_id: str,
     districts: list[str],
@@ -44,6 +76,8 @@ async def _run_pipeline_async(
     from src.core.state import AgentState
     from src.graph.builder import build_graph
     from src.mcp_servers.postgres_server.repository import ListingRepository
+    from src.mcp_servers.postgres_server.run_repository import RunRepository
+    from src.workers.run_events import RUN_NODE, RunEventEmitter, stream_with_events
 
     logger.info(
         "Async pipeline orchestrator started",
@@ -51,25 +85,34 @@ async def _run_pipeline_async(
     )
 
     await initialize_pool()
+    emitter = RunEventEmitter(run_id)
     try:
         repo = ListingRepository()
-        await repo.create_analysis_run(run_id)
+        run_repo = RunRepository()
+        await run_repo.mark_running(run_id, use_mock_data)
+        # Run parameters drive sourcing/cleaning through graph state.
+        await emitter.emit(
+            RUN_NODE,
+            "started",
+            payload={
+                "mode": "demo" if use_mock_data else "live",
+                "districts": districts,
+                "max_listings_per_district": max_listings_per_district,
+            },
+        )
 
         graph = build_graph()
         config: RunnableConfig = {"configurable": {"thread_id": run_id}}
 
-        initial_state = AgentState(run_id=run_id, current_phase="initialized")
+        initial_state = AgentState(
+            run_id=run_id,
+            current_phase="initialized",
+            use_mock_data=use_mock_data,
+            districts=districts,
+            max_listings_per_district=max_listings_per_district,
+        )
 
-        async for state_snapshot in graph.astream(initial_state, config=config):
-            for node_name, state_update in state_snapshot.items():
-                logger.info(
-                    "Pipeline node completed",
-                    extra={
-                        "run_id": run_id,
-                        "node": node_name,
-                        "phase": state_update.get("current_phase", "unknown"),
-                    },
-                )
+        counts = await stream_with_events(graph, initial_state, config, emitter)
 
         final_state_snapshot = graph.get_state(config)
         raw_values = final_state_snapshot.values
@@ -123,7 +166,7 @@ async def _run_pipeline_async(
         if raw_listing_dicts:
             try:
                 inserted_raw = await repo.insert_raw_listings(
-                    raw_listing_dicts, run_id
+                    raw_listing_dicts, run_id, is_mock=use_mock_data
                 )
                 logger.info(
                     "Raw listings persisted",
@@ -150,7 +193,7 @@ async def _run_pipeline_async(
 
         if cleaned_listings:
             inserted = await repo.insert_cleaned_listings(
-                cleaned_listings, run_id
+                cleaned_listings, run_id, is_mock=use_mock_data
             )
             logger.info(
                 "Cleaned listings persisted",
@@ -199,6 +242,7 @@ async def _run_pipeline_async(
                         recorded_at=datetime.now(
                             timezone.utc
                         ).isoformat(),
+                        is_mock=use_mock_data,
                     )
             except Exception as ph_err:
                 logger.warning(
@@ -206,21 +250,28 @@ async def _run_pipeline_async(
                     extra={"error": str(ph_err)}
                 )
 
-        # Update analysis run as completed
-        await repo.update_analysis_run(
-            run_id=run_id,
-            status="completed",
-            summary=str(
-                final_values.get("investment_report", "")
-            )[:500],
-            total_listings=len(cleaned_listings),
+        # error_node ends the graph with current_phase="failed"
+        report = str(final_values.get("investment_report", ""))
+        phase = final_values.get("current_phase")
+        run_failed = phase == "failed"
+        no_data = phase == "no_data"
+        run_status = "failed" if run_failed else "completed_no_data" if no_data else "completed"
+        funnel = final_values.get("data_funnel") or {}
+        # Terminal event first, then status: the SSE stream ends once it sees a
+        # terminal status, and must have the final event by then.
+        await emitter.emit(
+            RUN_NODE,
+            "failed" if run_failed else "completed",
+            report.splitlines()[0] if run_failed and report else "No usable listings" if no_data else None,
+            {**counts, "outcome": "no_data" if no_data else run_status, "funnel": funnel},
         )
+        await run_repo.finish_run(run_id, run_status, report, len(cleaned_listings), funnel)
 
-        logger.info("Pipeline completed successfully", extra={"run_id": run_id})
+        logger.info("Pipeline finished", extra={"run_id": run_id, "run_status": run_status})
 
         return {
             "run_id": run_id,
-            "status": "complete",
+            "status": "failed" if run_failed else "complete_no_data" if no_data else "complete",
             "current_phase": final_values.get("current_phase", "complete"),
             "investment_report": final_values.get("investment_report", ""),
             "error": None,
@@ -228,36 +279,15 @@ async def _run_pipeline_async(
 
     except KSAAgentError as exc:
         logger.error(
-            "Pipeline KSAAgentError", extra={"run_id": run_id, "error": str(exc)}
+            "Pipeline KSAAgentError", exc_info=True, extra={"run_id": run_id, "error": str(exc)}
         )
-        try:
-            repo = ListingRepository()
-            await repo.update_analysis_run(run_id=run_id, status="failed", summary=str(exc))
-        except Exception:
-            logger.error(
-                "Failed to record run failure in database",
-                exc_info=True,
-                extra={"run_id": run_id},
-            )
-        return {
-            "run_id": run_id,
-            "status": "failed",
-            "current_phase": "failed",
-            "investment_report": None,
-            "error": str(exc),
-        }
+        return await _record_failure(run_id, emitter, str(exc))
 
     except Exception as exc:
         logger.error(
             "Pipeline unexpected error", exc_info=True, extra={"run_id": run_id}
         )
-        return {
-            "run_id": run_id,
-            "status": "failed",
-            "current_phase": "failed",
-            "investment_report": None,
-            "error": str(exc),
-        }
+        return await _record_failure(run_id, emitter, str(exc) or type(exc).__name__)
 
     finally:
         await close_pool()

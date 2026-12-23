@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from src.core.districts import canonical_district
+
 _ARABIC_INDIC_TRANSLATION = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _SQFT_TO_SQM = 0.092903
 _CURRENCY_WORDS_PATTERN = re.compile(r"(?i)\bSAR\b|\bSR\b|ريال|ر\.س")
@@ -119,40 +121,11 @@ def extract_rera_number(raw_text: str | None) -> str | None:
     return match.group() if match else None
 
 
-DISTRICT_MAP: dict[str, str] = {
-    "العليا": "Olaya",
-    "عليا": "Olaya",
-    "olaya": "Olaya",
-    "الملقا": "Al_Malqa",
-    "ملقا": "Al_Malqa",
-    "al malqa": "Al_Malqa",
-    "al-malqa": "Al_Malqa",
-    "النخيل": "Al_Nakheel",
-    "نخيل": "Al_Nakheel",
-    "al nakheel": "Al_Nakheel",
-    "الروضة": "Al_Rawdah",
-    "روضة": "Al_Rawdah",
-    "al rawdah": "Al_Rawdah",
-    "كافد": "KAFD",
-    "kafd": "KAFD",
-    "king abdullah financial": "KAFD",
-    "النسيم": "Al_Naseem",
-    "نسيم": "Al_Naseem",
-    "al naseem": "Al_Naseem",
-    "الشفا": "Al_Shifa",
-    "شفا": "Al_Shifa",
-    "al shifa": "Al_Shifa",
-    "الوروود": "Al_Wurud",
-    "الورود": "Al_Wurud",
-    "al wurud": "Al_Wurud",
-}
-
-
 def normalize_district(raw_location: str | None) -> str | None:
     """Map a raw location string to its canonical district name.
 
-    Performs a case-insensitive exact lookup first, then falls back to
-    a substring match against DISTRICT_MAP keys.
+    Delegates to the single canonical list in ``src.core.districts``
+    (whole-word alias matching, English and Arabic).
 
     Args:
         raw_location: Raw location string from listing.
@@ -160,15 +133,7 @@ def normalize_district(raw_location: str | None) -> str | None:
     Returns:
         Canonical district name, or None if no match found.
     """
-    if not raw_location:
-        return None
-    text = raw_location.lower().strip()
-    if text in DISTRICT_MAP:
-        return DISTRICT_MAP[text]
-    for key, value in DISTRICT_MAP.items():
-        if key in text:
-            return value
-    return None
+    return canonical_district(raw_location)
 
 
 PROPERTY_TYPE_MAP: dict[str, str] = {

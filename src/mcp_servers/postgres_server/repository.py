@@ -135,13 +135,14 @@ class ListingRepository:
         return updated
 
     async def insert_raw_listings(
-        self, listings: list[dict[str, Any]], run_id: str
+        self, listings: list[dict[str, Any]], run_id: str, is_mock: bool = True
     ) -> int:
         """Bulk insert raw scraped listings, skipping duplicates.
 
         Args:
             listings: Raw listing dicts matching the RawListing schema.
             run_id: The pipeline run these listings belong to.
+            is_mock: Whether the rows come from the mock dataset (demo run).
 
         Returns:
             Count of rows actually inserted (excludes conflicts skipped).
@@ -160,8 +161,8 @@ class ListingRepository:
                     INSERT INTO raw_listings (
                         run_id, listing_id, source_url, raw_title, raw_price,
                         raw_area, raw_location, raw_property_type,
-                        raw_description, rera_number, is_waqf, scraped_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        raw_description, rera_number, is_waqf, scraped_at, is_mock
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                     ON CONFLICT (run_id, listing_id) DO NOTHING
                     """,
                     [
@@ -178,6 +179,7 @@ class ListingRepository:
                             listing.get("rera_number"),
                             listing.get("is_waqf", False),
                             _parse_timestamp(listing.get("scraped_at")),
+                            is_mock,
                         )
                         for listing in listings
                     ],
@@ -198,13 +200,14 @@ class ListingRepository:
         return inserted
 
     async def insert_cleaned_listings(
-        self, listings: list[dict[str, Any]], run_id: str
+        self, listings: list[dict[str, Any]], run_id: str, is_mock: bool = True
     ) -> int:
         """Bulk insert cleaned, normalized listings, skipping duplicates.
 
         Args:
             listings: Cleaned listing dicts matching the CleanedListing schema.
             run_id: The pipeline run these listings belong to.
+            is_mock: Whether the rows come from the mock dataset (demo run).
 
         Returns:
             Count of rows actually inserted (excludes conflicts skipped).
@@ -224,8 +227,8 @@ class ListingRepository:
                         run_id, listing_id, source_url, title_en, price_sar,
                         area_sqm, price_per_sqm, district, property_type,
                         rera_number, is_waqf, is_foreign_ownership_restricted,
-                        normalized_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                        normalized_at, is_mock
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                     ON CONFLICT (run_id, listing_id) DO NOTHING
                     """,
                     [
@@ -243,6 +246,7 @@ class ListingRepository:
                             listing.get("is_waqf", False),
                             listing.get("is_foreign_ownership_restricted", False),
                             _parse_timestamp(listing.get("normalized_at")),
+                            is_mock,
                         )
                         for listing in listings
                     ],
@@ -439,6 +443,7 @@ class ListingRepository:
         price_sar: float,
         price_per_sqm: float,
         recorded_at: str,
+        is_mock: bool = True,
     ) -> None:
         """Insert a single price history record for hypertable storage.
 
@@ -448,6 +453,7 @@ class ListingRepository:
             price_sar: Listing price in Saudi Riyal.
             price_per_sqm: Price per square meter.
             recorded_at: ISO 8601 timestamp string, cast to TIMESTAMPTZ.
+            is_mock: Whether the price comes from a demo run.
 
         Raises:
             DataLayerError: If the insert fails.
@@ -456,13 +462,14 @@ class ListingRepository:
         try:
             await pool.execute(
                 "INSERT INTO price_history "
-                "(listing_id, district, price_sar, price_per_sqm, recorded_at) "
-                "VALUES ($1, $2, $3, $4, $5::timestamptz)",
+                "(listing_id, district, price_sar, price_per_sqm, recorded_at, is_mock) "
+                "VALUES ($1, $2, $3, $4, $5::timestamptz, $6)",
                 listing_id,
                 district,
                 price_sar,
                 price_per_sqm,
                 _parse_timestamp(recorded_at),
+                is_mock,
             )
         except Exception as exc:
             logger.error(

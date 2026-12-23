@@ -5,7 +5,7 @@ from __future__ import annotations
 import operator
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -121,9 +121,20 @@ class AgentState(BaseModel):
         compliance_flags: Accumulated compliance flags from the Risk Agent.
         compliance_report: Final narrative compliance report.
         investment_report: Final investment-grade due diligence report.
+        use_mock_data: Per-run data mode — True sources the mock dataset,
+            False runs live Brave searches.
+        districts: Canonical districts the run is scoped to (empty = the
+            /analyze fallback list).
+        max_listings_per_district: Cap on sourced listings per district.
+        data_funnel: Cleaning funnel — found, valid, dropped and dropped
+            counts by reason.
     """
 
     run_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    use_mock_data: bool = True
+    districts: list[str] = Field(default_factory=list)
+    max_listings_per_district: int = 10
+    data_funnel: dict[str, Any] = Field(default_factory=dict)
     created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
     current_phase: str = "initialized"
     errors: Annotated[list[dict[str, str]], operator.add] = Field(

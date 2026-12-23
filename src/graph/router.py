@@ -15,16 +15,14 @@ def route_after_sourcing(state: AgentState) -> str:
         state: Current pipeline state.
 
     Returns:
-        "cleaning_agent" if raw_listings exist and sourcing succeeded.
-        "error_node" if sourcing failed or produced no listings.
+        "error_node" if sourcing failed; otherwise "cleaning_agent", even
+        with zero listings, so the run still records its data funnel and
+        ends as "no data" rather than as an error.
     """
     if state.current_phase == "sourcing_failed":
         logger.error("Routing to error: sourcing failed")
         return "error_node"
-    if not state.raw_listings:
-        logger.warning("Routing to error: no listings sourced")
-        return "error_node"
-    logger.info(f"Routing to cleaning: {len(state.raw_listings)} raw listings")
+    logger.info("Routing to cleaning", extra={"raw_count": len(state.raw_listings)})
     return "cleaning_agent"
 
 
@@ -35,21 +33,17 @@ def route_after_cleaning(state: AgentState) -> str:
         state: Current pipeline state.
 
     Returns:
-        "analyst_agent" always, unless cleaning itself failed —
-        partial or empty cleaned_listings (e.g. sparse live data
-        with no price/area) still produce a graceful report.
-        "error_node" only if cleaning explicitly failed.
+        "error_node" if cleaning failed; "no_data_node" when no listing
+        survived cleaning (skips the Analyst, Risk and Report LLM calls);
+        otherwise "analyst_agent".
     """
     if state.current_phase == "cleaning_failed":
         logger.error("Routing to error: cleaning failed")
         return "error_node"
 
     if not state.cleaned_listings:
-        logger.warning(
-            "No cleaned listings — likely sparse live data. "
-            "Routing to analyst with empty state for graceful report."
-        )
-        return "analyst_agent"
+        logger.warning("No usable listings — routing to no_data_node", extra={"funnel": state.data_funnel})
+        return "no_data_node"
 
     logger.info(
         "Routing to analyst",

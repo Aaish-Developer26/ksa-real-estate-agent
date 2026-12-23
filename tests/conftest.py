@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-import pytest
+import os
 
-from src.core.state import AgentState, CleanedListing, RawListing
+# Settings are validated at import time and require the active provider's key.
+# Placeholders keep the suite independent of the developer's .env (setdefault
+# leaves real environment variables untouched; nothing here calls a provider).
+for _test_key in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "BRAVE_SEARCH_API_KEY"):
+    os.environ.setdefault(_test_key, f"test-placeholder-{_test_key.lower()}")
+
+import pytest  # noqa: E402
+
+from src.core.state import AgentState, CleanedListing, RawListing  # noqa: E402
 
 
 @pytest.fixture

@@ -100,6 +100,55 @@ CREATE_RUN_ID_INDEX: str = (
     "ON cleaned_listings(run_id);"
 )
 
+# Phase 6E: runs are created as 'queued' by the API before the worker picks
+# them up, and keep their request params and full report (summary is 500 chars).
+ALTER_ANALYSIS_RUNS_FOR_RUN_API: str = """
+ALTER TABLE analysis_runs DROP CONSTRAINT IF EXISTS analysis_runs_status_check;
+ALTER TABLE analysis_runs ADD CONSTRAINT analysis_runs_status_check
+    CHECK (status IN ('queued', 'running', 'completed', 'completed_no_data', 'failed'));
+ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS params JSONB;
+ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS report TEXT;
+"""
+
+# Per-run agent progress timeline. UNIQUE (run_id, seq) doubles as the
+# (run_id, seq) index used by "events after seq" reads.
+CREATE_RUN_EVENTS_TABLE: str = """
+CREATE TABLE IF NOT EXISTS run_events (
+    id          BIGSERIAL PRIMARY KEY,
+    run_id      TEXT NOT NULL REFERENCES analysis_runs(run_id) ON DELETE CASCADE,
+    seq         INTEGER NOT NULL,
+    node        TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('started', 'completed', 'failed')),
+    message     TEXT,
+    payload     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT run_events_run_seq_key UNIQUE (run_id, seq)
+);
+"""
+
+# Phase 6E.1: demo (mock) vs live data separation. NOT NULL DEFAULT TRUE
+# backfills every pre-existing row as demo in the same statement; new rows
+# are written with the run's explicit mode.
+ADD_DATA_MODE_COLUMNS: str = """
+ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS use_mock_data BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE cleaned_listings ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT TRUE;
+CREATE INDEX IF NOT EXISTS idx_cleaned_listings_is_mock ON cleaned_listings(is_mock, district);
+CREATE INDEX IF NOT EXISTS idx_price_history_is_mock ON price_history(is_mock, recorded_at DESC);
+"""
+
+# Phase 6E.2: per-run data funnel (found → valid → dropped by reason).
+ADD_RUN_DATA_FUNNEL: str = """
+ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS data_funnel JSONB;
+"""
+
+CREATE_ANALYSIS_RUNS_CREATED_INDEX: str = (
+    "CREATE INDEX IF NOT EXISTS idx_analysis_runs_created_at "
+    "ON analysis_runs(created_at DESC);"
+)
+
 ALL_SCHEMAS: list[str] = [
     CREATE_ANALYSIS_RUNS_TABLE,
     CREATE_RAW_LISTINGS_TABLE,
@@ -109,4 +158,9 @@ ALL_SCHEMAS: list[str] = [
     CONVERT_PRICE_HISTORY_TO_HYPERTABLE,
     CREATE_DISTRICT_INDEX,
     CREATE_RUN_ID_INDEX,
+    ALTER_ANALYSIS_RUNS_FOR_RUN_API,
+    CREATE_RUN_EVENTS_TABLE,
+    CREATE_ANALYSIS_RUNS_CREATED_INDEX,
+    ADD_DATA_MODE_COLUMNS,
+    ADD_RUN_DATA_FUNNEL,
 ]

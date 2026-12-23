@@ -491,11 +491,19 @@ KSA-Real-Estate-Agent/
 
 │   │   ├── main.py                  # FastAPI app — lifespan, CORS, router registration
 
-│   │   ├── schemas.py               # Request/response Pydantic v2 models
+│   │   ├── dependencies.py          # Depends() providers (analytics repository)
+
+│   │   ├── schemas/
+
+│   │   │   ├── __init__.py          # Request/response Pydantic v2 models
+
+│   │   │   └── analytics.py         # Analytics response models
 
 │   │   └── routes/
 
 │   │       ├── analysis.py          # POST /analyze, GET /analyze/{run_id}
+
+│   │       ├── analytics.py         # GET /api/v1/analytics/* (React dashboard)
 
 │   │       └── listings.py          # GET /listings/{district}
 
@@ -793,6 +801,78 @@ curl "http://localhost:8000/listings/Olaya?limit=20"
 }
 ```
 
+### Analytics API — `/api/v1/analytics` (Phase 6A)
+
+Read-only aggregations for the React dashboard. All aggregation runs in
+SQL (`AnalyticsRepository`) over the **latest snapshot of each listing**.
+
+Every endpoint takes **`data_mode=live|demo|all`** (default `live`). Live =
+rows from live runs only; Demo = mock runs, legacy rows from before 6E.1 and
+seeded price history; medians and discounts are computed within the chosen
+mode, so demo data never skews live benchmarks.
+A listing is **undervalued** when its price/m² is ≥ 20% below its
+district median. Errors: `422` invalid params, `400` bucket wider than
+window, `503` database unavailable.
+
+| Endpoint | Query params | Returns |
+|----------|--------------|---------|
+| `GET /kpis` | — | total listings, districts covered, median SAR/m², undervalued count, high/critical flag count, last run time |
+| `GET /heatmap` | — | `{district, property_type, median_price_per_sqm, listing_count}` cells |
+| `GET /price-history` | `district`, `days` (1–365, default 90), `bucket` (`1h`/`6h`/`1d`/`7d`), `group_by=district` | TimescaleDB `time_bucket` median SAR/m² series; with `group_by`, one series per district in a single query |
+| `GET /listings` | `district`, `property_type`, `undervalued_only`, `min_discount_pct`, `limit` (≤200), `offset` | Paginated listings with `discount_vs_district_median_pct` + compliance flags, sorted by discount desc |
+| `GET /districts` | — | Districts with listing counts (for dropdowns) |
+| `GET /listings/{listing_id}` | — | Full listing detail: `normalized_at`, compliance flags with `id` / `flagged_at`; `404` if unknown |
+| `GET /meta` | — | Districts and property types with listing counts (filter dropdowns) |
+
+```bash
+curl "http://localhost:8000/api/v1/analytics/listings?district=Olaya&undervalued_only=true&limit=20"
+```
+
+Browser origins are controlled by `CORS_ORIGINS` (comma-separated,
+default `http://localhost:5173`). For dev charts, seed 90 days of
+synthetic history (development only, idempotent):
+
+```bash
+python -m scripts.seed_price_history --days 90
+```
+
+---
+
+### Pipeline runs API — `/api/v1/runs` (Phase 6E)
+
+Start pipeline runs and follow agent progress live. The Celery task writes a
+`run_events` row when each graph node starts and finishes (plus a terminal
+`run` event); the API streams them over Server-Sent Events.
+
+| Endpoint | Notes |
+|----------|-------|
+| `GET /config` | Form caps (`RUN_MAX_DISTRICTS`, `RUN_MAX_LISTINGS_PER_DISTRICT`) |
+| `POST /` | Body `{districts[], max_listings_per_district, use_mock_data?}` → `202 {run_id, stream_url, events_url}` |
+| `GET /` | Latest runs (`limit` ≤ 50, default 20) with status and duration |
+| `GET /{run_id}` | Status, timings, full report once finished; `404` if unknown |
+| `GET /{run_id}/events?after_seq=0` | JSON events after a sequence number (polling fallback) |
+| `GET /{run_id}/stream` | SSE: `run_event` (id = seq), `: heartbeat` every 15 s, `end` when finished; honours `Last-Event-ID` |
+
+```bash
+RUN=$(curl -s -X POST http://localhost:8000/api/v1/runs -H "Content-Type: application/json"   -d '{"districts":["Olaya","KAFD"],"max_listings_per_district":10}' | jq -r .run_id)
+curl -N http://localhost:8000/api/v1/runs/$RUN/stream
+```
+
+> **Data mode is per run** (Phase 6E.1): `use_mock_data: true` (default) =
+> Demo, sourcing from the mock dataset; `false` = Live, Brave Search
+> (`BRAVE_SEARCH_API_KEY` required, else `400`). Cleaning, analysis and risk
+> call the LLM in both modes. The mode is stored on `analysis_runs.use_mock_data`
+> and every persisted row (`is_mock`).
+>
+> **Districts and the cap are honoured** (Phase 6E.2): sourcing only queries the
+> requested districts (canonicalised, unknown names → `400`) and keeps at most
+> `max_listings_per_district` per district. Cleaning drops listings with a reason —
+> `non_listing_url`, `missing_price`, `missing_area`, `unknown_district`,
+> `out_of_scope`, `failed_validation` — and records a `data_funnel`
+> (found → valid → dropped by reason), returned by `GET /runs/{id}`. A run with
+> 0 valid listings ends as **`completed_no_data`** and skips the Analyst, Risk
+> and Report LLM calls.
+
 ---
 
 ## 📊 Evaluation Suite
@@ -836,6 +916,11 @@ risk_faithfulness:      0.87  [PASS ≥0.75]
 | Phase 4 | Ragas evaluation suite, golden datasets, CI runner | ✅ |
 | Phase 5 | FastAPI, Celery, Streamlit, Docker, Render.com | ✅ |
 | Phase 6 | E2E smoke test, live deployment, portfolio packaging | 🚧 |
+| Phase 6A | Analytics API (`/api/v1/analytics`) for React dashboard | ✅ |
+| Phase 6B–D | React dashboard (`frontend/`): Overview, Market Explorer, Price Trends | ✅ |
+| Phase 6E | Run Pipeline page: live agent timeline over SSE (`/api/v1/runs`) | ✅ |
+| Phase 6E.1 | Optional provider keys + startup validation; per-run Demo/Live; `data_mode` analytics | ✅ |
+| Phase 6E.2 | Runs honour districts/cap; canonical districts; data funnel; `completed_no_data` | ✅ |
 | Phase 7 | Next.js dashboard upgrade, advanced analytics | 📋 |
 | Phase 8 | Live data integration (Aqar.sa, Bayut.sa) | 📋 |
 

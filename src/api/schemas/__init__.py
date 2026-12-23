@@ -6,19 +6,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from src.core.districts import ANALYZE_FALLBACK_DISTRICTS
+
 
 class AnalysisRequest(BaseModel):
     """Request body for POST /analyze endpoint."""
 
     districts: list[str] = Field(
-        default=[
-            "Olaya",
-            "Al_Malqa",
-            "Al_Nakheel",
-            "Al_Rawdah",
-            "KAFD",
-            "Al_Naseem",
-        ],
+        default_factory=lambda: list(ANALYZE_FALLBACK_DISTRICTS),
         description="List of Riyadh districts to analyze",
         min_length=1,
     )

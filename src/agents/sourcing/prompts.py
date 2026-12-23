@@ -17,8 +17,7 @@ Rules you must follow:
 - If search returns no results for a district, log it and continue
 - Extract listing_id from URL patterns when possible
 - Always record scraped_at as current UTC ISO timestamp
-- Target these districts unless instructed otherwise:
-  Olaya, Al_Malqa, Al_Nakheel, Al_Rawdah, KAFD, Al_Naseem"""
+- Only search the districts named in the request"""
 
 
 def build_sourcing_prompt(

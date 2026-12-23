@@ -10,8 +10,12 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
-from src.core.config import get_settings
-from src.core.exceptions import MCPServerError, ScrapingRateLimitError
+from src.core.config import BRAVE_KEY_ENV_VAR, get_settings
+from src.core.exceptions import (
+    ConfigurationError,
+    MCPServerError,
+    ScrapingRateLimitError,
+)
 from src.core.logging_setup import get_logger, setup_logging
 
 logger = get_logger(__name__)
@@ -77,10 +81,13 @@ async def _brave_search(query: str, count: int) -> list[dict[str, str]]:
         A list of dicts with "title", "url", and "snippet" keys.
 
     Raises:
+        ConfigurationError: If BRAVE_SEARCH_API_KEY is not configured.
         ScrapingRateLimitError: If Brave Search returns HTTP 429.
         MCPServerError: On timeout or any other non-2xx HTTP response.
     """
     settings = get_settings()
+    if settings.brave_search_api_key is None:
+        raise ConfigurationError(f"{BRAVE_KEY_ENV_VAR} is not set; live search is unavailable")
     headers = {"X-Subscription-Token": settings.brave_search_api_key.get_secret_value()}
     params: dict[str, str | int] = {
         "q": query,
