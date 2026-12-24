@@ -1,5 +1,6 @@
-import type { DataFunnel, PipelineMode, RunEvent, RunStatus } from "../api/types";
+import type { DataFunnel, PipelineMode, RunEvent, RunStatus, SourcingReport } from "../api/types";
 import { parseFunnel } from "./runFunnel";
+import { parseSourcingReport } from "./sourcingReport";
 
 export interface PipelineStep {
   key: string;
@@ -20,6 +21,7 @@ export const PIPELINE_STEPS: readonly PipelineStep[] = [
 ];
 
 const RUN_NODE = "run";
+const SOURCING_NODE = "sourcing_agent";
 
 export type StepStatus = "waiting" | "running" | "done" | "failed" | "skipped";
 export type ProgressStatus = "idle" | RunStatus;
@@ -44,6 +46,8 @@ export interface RunProgress {
   hasTimeline: boolean;
   /** Data funnel reported by the cleaning step (or the final run event), if any. */
   funnel: DataFunnel | null;
+  /** What the sourcing step searched and found (completed or failed), if reported. */
+  sourcing: SourcingReport | null;
 }
 
 /** Orders events by seq and drops duplicates (SSE reconnects and polling can overlap). */
@@ -106,9 +110,11 @@ export function buildRunProgress(events: readonly RunEvent[], runStatus?: RunSta
   let message: string | null = null;
   let mode: PipelineMode | null = null;
   let funnel: DataFunnel | null = null;
+  let sourcing: SourcingReport | null = null;
 
   for (const event of mergeEvents([], events)) {
     funnel = parseFunnel(event.payload.funnel) ?? funnel;
+    if (event.node === SOURCING_NODE) sourcing = parseSourcingReport(event.payload.sourcing) ?? sourcing;
     if (event.node === RUN_NODE) {
       if (event.status === "started") {
         status = "running";
@@ -134,6 +140,7 @@ export function buildRunProgress(events: readonly RunEvent[], runStatus?: RunSta
     mode,
     hasTimeline: events.length > 0 || !feedEnded,
     funnel,
+    sourcing,
   };
 }
 

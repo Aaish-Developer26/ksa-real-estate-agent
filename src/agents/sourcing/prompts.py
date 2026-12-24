@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from src.core.districts import display_name
+
 SOURCING_SYSTEM_PROMPT: str = """You are a specialized real estate data sourcing agent for the
 Riyadh, Saudi Arabia market. Your sole responsibility is to search
 for property listings using the available search tools and return
@@ -27,14 +29,16 @@ def build_sourcing_prompt(
     """Build the messages array for the sourcing agent LLM call.
 
     Args:
-        districts: List of Riyadh district names to search.
+        districts: Canonical district ids to search; queries use their
+            display names ("Al_Malqa" → "Al Malqa").
         max_listings_per_district: Max listings to retrieve per district.
 
     Returns:
         List of message dicts with role and content keys.
     """
+    names = ", ".join(display_name(district) for district in districts)
     user_content = f"""Search for real estate listings in these
-Riyadh districts: {', '.join(districts)}
+Riyadh districts: {names}
 
 For each district:
 1. Call search_real_estate with query:
@@ -71,6 +75,14 @@ REMEMBER: Return ONLY the JSON array, nothing else."""
         {"role": "system", "content": SOURCING_SYSTEM_PROMPT},
         {"role": "user", "content": user_content},
     ]
+
+
+# Sent once when the model answers without calling any search tool.
+USE_SEARCH_TOOL_REMINDER: str = (
+    "You answered without calling any tool. You have no listing data of your own: "
+    "call search_real_estate once for each requested district now, then answer "
+    "with the JSON array built only from the search results."
+)
 
 
 SOURCING_TOOLS: list[dict[str, Any]] = [

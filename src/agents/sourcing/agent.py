@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import litellm
+from litellm.exceptions import RateLimitError, ServiceUnavailableError
 from pydantic import ValidationError
 
-from src.agents.sourcing.prompts import SOURCING_TOOLS, build_sourcing_prompt
+from src.agents.sourcing.prompts import (
+    SOURCING_TOOLS,
+    USE_SEARCH_TOOL_REMINDER,
+    build_sourcing_prompt,
+)
+from src.agents.sourcing.report import SourcingReport
+from src.core import llm
 from src.core.config import get_settings
 from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, canonical_district
 from src.core.exceptions import IngestionError
@@ -22,6 +30,9 @@ from src.core.state import AgentState, RawListing
 from src.mcp_servers.search_server.server import app as search_app
 
 logger = get_logger(__name__)
+
+_MAX_LLM_ATTEMPTS = 4
+_DEFAULT_RESULT_COUNTS: dict[str, int] = {"search_real_estate": 10, "search_market_news": 5}
 
 _ID_SEGMENT = re.compile(r"[A-Za-z0-9-]*\d[A-Za-z0-9-]*")
 
@@ -92,33 +103,44 @@ def cap_per_district(
 async def _execute_search_tool(
     tool_name: str,
     tool_args: dict[str, Any],
+    report: SourcingReport | None = None,
 ) -> str:
     """Execute a search tool call against the live Brave Search API.
 
     Only live runs reach the tool loop; demo runs use the mock fast-path in
-    ``sourcing_node`` and never call tools.
+    ``sourcing_node`` and never call tools. Every call is recorded in
+    ``report``: results count, or the error when the search raised.
 
     Args:
         tool_name: Name of the tool to execute.
         tool_args: Tool arguments from LLM tool call.
+        report: Sourcing report to record the call in, if any.
 
     Returns:
         JSON string of search results (empty list on failure or unknown tool).
     """
     from src.mcp_servers.search_server.server import _brave_search
 
-    default_counts = {"search_real_estate": 10, "search_market_news": 5}
-    if tool_name not in default_counts:
+    query = str(tool_args.get("query", ""))
+    if tool_name not in _DEFAULT_RESULT_COUNTS:
         logger.warning("Unknown search tool requested", extra={"tool_name": tool_name})
+        if report is not None:
+            report.record_search(tool_name, query, 0, f"unknown tool '{tool_name}'")
         return json.dumps([])
-    query = tool_args.get("query", "")
-    count = tool_args.get("count", default_counts[tool_name])
+    count = tool_args.get("count", _DEFAULT_RESULT_COUNTS[tool_name])
     try:
-        logger.debug("Live search tool call", extra={"tool": tool_name, "query": query, "count": count})
-        return json.dumps(await _brave_search(query, count))
-    except Exception:
-        logger.error("Live search tool failed", exc_info=True, extra={"tool": tool_name})
+        logger.info("Live search tool call", extra={"tool": tool_name, "query": query, "count": count})
+        results = await _brave_search(query, count)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        logger.error("Live search tool failed", exc_info=True, extra={"tool": tool_name, "query": query})
+        if report is not None:
+            report.record_search(tool_name, query, 0, error)
         return json.dumps([])
+    logger.info("Live search results", extra={"tool": tool_name, "query": query, "results": len(results)})
+    if report is not None:
+        report.record_search(tool_name, query, len(results))
+    return json.dumps(results)
 
 
 def _strip_code_fences(content: str) -> str:
@@ -198,143 +220,104 @@ def _load_mock_raw_listings() -> list[RawListing]:
     return raw_listings
 
 
+async def _complete(model: str, messages: list[dict[str, Any]], **params: Any) -> Any:
+    """One LLM call with retries on rate limits and provider outages.
+
+    Args:
+        model: LiteLLM model identifier.
+        messages: Conversation so far.
+        **params: Extra completion kwargs (tools, tool_choice).
+
+    Returns:
+        The first choice's message.
+
+    Raises:
+        IngestionError: If the model returned no choices.
+        RateLimitError | ServiceUnavailableError: After the last retry.
+    """
+    for attempt in range(_MAX_LLM_ATTEMPTS):
+        try:
+            response = await llm.acompletion(model=model, messages=messages, temperature=0.1, **params)
+            break
+        except (RateLimitError, ServiceUnavailableError) as exc:
+            if attempt == _MAX_LLM_ATTEMPTS - 1:
+                logger.error("Sourcing LLM failed after all retries", extra={"attempts": _MAX_LLM_ATTEMPTS})
+                raise
+            wait = 20 * (attempt + 1)  # 20s, 40s, 60s
+            logger.warning("Sourcing LLM unavailable — retrying", extra={"attempt": attempt + 1, "wait_seconds": wait, "error": str(exc)[:100]})
+            await asyncio.sleep(wait)
+    if not response.choices:
+        raise IngestionError("The LLM returned an empty response")
+    return response.choices[0].message
+
+
+async def _request_tool_calls(
+    messages: list[dict[str, Any]], model: str, report: SourcingReport
+) -> Any:
+    """Ask the model to search; insist once if it answers without a tool call.
+
+    Args:
+        messages: Conversation so far (the reminder is appended on retry).
+        model: LiteLLM model identifier.
+        report: Sourcing report (``tool_skips`` is updated).
+
+    Returns:
+        The assistant message that contains tool calls.
+
+    Raises:
+        IngestionError: If the model answers without a tool call twice.
+    """
+    message = await _complete(model, messages, tools=SOURCING_TOOLS, tool_choice="auto")
+    for attempt in (1, 2):
+        if getattr(message, "tool_calls", None):
+            return message
+        report.tool_skips += 1
+        logger.warning("Sourcing model answered without calling a tool", extra={"attempt": attempt, "content_preview": (message.content or "")[:200]})
+        if attempt == 2:
+            break
+        messages.append({"role": "assistant", "content": message.content or ""})
+        messages.append({"role": "user", "content": USE_SEARCH_TOOL_REMINDER})
+        message = await _complete(model, messages, tools=SOURCING_TOOLS, tool_choice="auto")
+    raise IngestionError("The model answered twice without calling the search tool, so no search was made")
+
+
 async def _run_tool_call_loop(
-    messages: list[dict[str, Any]], settings_model: str
+    messages: list[dict[str, Any]],
+    settings_model: str,
+    report: SourcingReport | None = None,
 ) -> str:
-    """Call LiteLLM, execute any requested tool calls, and return final content.
+    """Have the model search, run its searches, and return its final answer.
 
     Args:
         messages: The initial messages array for the LLM call.
         settings_model: The LiteLLM model identifier to use.
+        report: Sourcing report to fill in (a throwaway one if None).
 
     Returns:
-        The final response content string after any tool-call round trip.
+        The final response content — "[]" without a final LLM call when the
+        searches returned no results.
+
+    Raises:
+        IngestionError: If the model never calls a tool, or every search failed.
     """
-    from litellm.exceptions import (
-        RateLimitError,
-        ServiceUnavailableError,
-    )
-
-    MAX_RETRIES = 4
-    try:
-        response = None
-        for attempt in range(MAX_RETRIES):
-            try:
-                response = await litellm.acompletion(
-                    model=settings_model,
-                    messages=messages,
-                    tools=SOURCING_TOOLS,
-                    tool_choice="auto",
-                    temperature=0.1,
-                )
-                break  # success — exit retry loop
-            except (RateLimitError, ServiceUnavailableError) as e:
-                if attempt < MAX_RETRIES - 1:
-                    wait = 20 * (attempt + 1)  # 20s, 40s, 60s
-                    logger.warning(
-                        "Sourcing LLM unavailable — retrying",
-                        extra={
-                            "attempt": attempt + 1,
-                            "max_retries": MAX_RETRIES,
-                            "wait_seconds": wait,
-                            "error": str(e)[:100],
-                        }
-                    )
-                    import asyncio as _asyncio
-                    await _asyncio.sleep(wait)
-                else:
-                    logger.error(
-                        "Sourcing LLM failed after all retries",
-                        extra={"attempts": MAX_RETRIES, "error": str(e)[:200]}
-                    )
-                    raise
-
-        if response is None:
-            logger.error("Sourcing: no response after retries")
-            return ""
-
-        if not response.choices:
-            logger.warning(
-                "LLM returned empty choices list",
-                extra={"model": settings_model},
-            )
-            return ""
-
-        message = response.choices[0].message
-        tool_calls = getattr(message, "tool_calls", None) or []
-        content = getattr(message, "content", None) or ""
-
-        finish_reason = getattr(response.choices[0], "finish_reason", "") or ""
-        # Gemini uses 'STOP', Groq uses 'stop'
-        is_done = finish_reason.upper() in ("STOP", "END", "LENGTH")
-        has_tool_calls = bool(tool_calls)
-
-        if not has_tool_calls and not content:
-            logger.warning(
-                "LLM returned no tool calls and no content",
-                extra={
-                    "finish_reason": finish_reason,
-                    "model": settings_model,
-                },
-            )
-            return ""
-
-        if not has_tool_calls:
-            return content
-
-        messages.append(message.model_dump())
-        for tool_call in tool_calls:
-            tool_name = tool_call.function.name
-            try:
-                tool_args = json.loads(tool_call.function.arguments)
-            except (json.JSONDecodeError, ValueError):
-                tool_args = {}
-
-            tool_result = await _execute_search_tool(tool_name, tool_args)
-
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": tool_result,
-                }
-            )
-
-        final_response = None
-        for attempt in range(MAX_RETRIES):
-            try:
-                final_response = await litellm.acompletion(
-                    model=settings_model, messages=messages, temperature=0.1
-                )
-                break
-            except (RateLimitError, ServiceUnavailableError) as e:
-                if attempt < MAX_RETRIES - 1:
-                    wait = 20 * (attempt + 1)
-                    logger.warning(
-                        "Sourcing final LLM call retrying",
-                        extra={"attempt": attempt + 1, "wait": wait}
-                    )
-                    import asyncio as _asyncio
-                    await _asyncio.sleep(wait)
-                else:
-                    raise
-
-        if not final_response.choices:
-            logger.warning(
-                "LLM returned empty choices list on final response",
-                extra={"model": settings_model},
-            )
-            return ""
-
-        final_message = final_response.choices[0].message
-        return getattr(final_message, "content", None) or ""
-    except IndexError as e:
-        logger.error(
-            "Index error in tool call loop — "
-            "likely empty LLM response",
-            extra={"error": str(e), "model": settings_model},
-        )
-        return ""
+    report = report if report is not None else SourcingReport()
+    message = await _request_tool_calls(messages, settings_model, report)
+    messages.append(message.model_dump())
+    for tool_call in message.tool_calls:
+        report.tool_calls += 1
+        try:
+            tool_args = json.loads(tool_call.function.arguments)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            tool_args = {}
+        result = await _execute_search_tool(tool_call.function.name, tool_args, report)
+        messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
+    if report.all_searches_failed:
+        raise IngestionError(f"All {len(report.queries)} searches failed — first error: {report.first_error}")
+    if report.results_total == 0:
+        logger.warning("Searches returned 0 results — skipping the final LLM call", extra={"queries": len(report.queries)})
+        return "[]"
+    final_message = await _complete(settings_model, messages)
+    return getattr(final_message, "content", None) or ""
 
 
 def _extract_json_from_response(text: str) -> list:
@@ -397,75 +380,113 @@ def _extract_json_from_response(text: str) -> list:
     return []
 
 
+def _source_demo(districts: list[str], cap: int, run_id: str) -> dict[str, Any]:
+    """Demo run: listings from the mock dataset, scoped and capped.
+
+    Args:
+        districts: Canonical districts of the run.
+        cap: Listings per district.
+        run_id: Run identifier (for logs).
+
+    Returns:
+        Partial state update for a completed sourcing step.
+    """
+    all_listings = _load_mock_raw_listings()
+    raw_listings = cap_per_district(all_listings, cap, scope=districts)
+    report = SourcingReport(mode="demo", items_parsed=len(all_listings), items_kept=len(raw_listings))
+    if not raw_listings:
+        report.outcome, report.reason = "no_results", "the mock dataset has no listings for the selected districts"
+    logger.info("Mock data fast-path", extra={"run_id": run_id, "districts": districts, "cap": cap, "listing_count": len(raw_listings)})
+    return {"raw_listings": raw_listings, "current_phase": "sourcing_complete", "errors": [], "sourcing_report": report.to_payload()}
+
+
+def _sourcing_failed(run_id: str, report: SourcingReport, message: str) -> dict[str, Any]:
+    """Partial state update for a failed sourcing step.
+
+    Args:
+        run_id: Run identifier.
+        report: Sourcing report so far (marked failed here).
+        message: Plain-language failure reason.
+
+    Returns:
+        State update with ``sourcing_failed``, the error and the report.
+    """
+    return {
+        "current_phase": "sourcing_failed",
+        "errors": [{"phase": "sourcing", "error": message, "run_id": run_id}],
+        "sourcing_report": report.fail(message).to_payload(),
+    }
+
+
+def _log_report(run_id: str, report: SourcingReport) -> None:
+    """Log the sourcing report summary at INFO (WARNING when empty or failed).
+
+    Args:
+        run_id: Run identifier.
+        report: The finished report.
+    """
+    level = logging.INFO if report.outcome == "ok" else logging.WARNING
+    logger.log(
+        level,
+        "Sourcing agent finished: outcome=%s tool_calls=%d results=%d search_errors=%d parsed=%d kept=%d",
+        report.outcome, report.tool_calls, report.results_total, report.search_errors,
+        report.items_parsed, report.items_kept,
+        extra={"run_id": run_id, "reason": report.reason},
+    )
+
+
+async def _source_live(districts: list[str], cap: int, run_id: str, model: str) -> dict[str, Any]:
+    """Live run: the model searches Brave, then extracts listings from the results.
+
+    Args:
+        districts: Canonical districts of the run.
+        cap: Listings per district.
+        run_id: Run identifier.
+        model: LiteLLM model identifier.
+
+    Returns:
+        Partial state update; ``sourcing_failed`` (never an empty success)
+        when the model would not search or every search failed.
+    """
+    report = SourcingReport()
+    try:
+        content = await _run_tool_call_loop(build_sourcing_prompt(districts, cap), model, report)
+        parsed = _parse_raw_listings(content)
+        raw_listings = cap_per_district(parsed, cap)
+    except IngestionError as exc:
+        logger.error("Sourcing agent failed", exc_info=True, extra={"run_id": run_id})
+        return _sourcing_failed(run_id, report, exc.message)
+    except Exception as exc:
+        logger.error("Sourcing agent failed unexpectedly", exc_info=True, extra={"run_id": run_id})
+        return _sourcing_failed(run_id, report, f"{type(exc).__name__}: {exc}")
+    report.finish(len(parsed), len(raw_listings))
+    _log_report(run_id, report)
+    return {"raw_listings": raw_listings, "current_phase": "sourcing_complete", "sourcing_report": report.to_payload()}
+
+
 async def sourcing_node(state: AgentState) -> dict[str, Any]:
     """Execute the Sourcing Agent node in the LangGraph graph.
 
-    Searches for real estate listings across specified Riyadh districts
-    using the Brave Search MCP tools. Updates AgentState with raw
-    listings and advances the pipeline phase.
+    Demo runs read the mock dataset; live runs let the model search Brave
+    for each selected district. Either way the update carries a
+    ``sourcing_report`` describing what was searched and found.
 
     Args:
         state: Current AgentState containing pipeline metadata.
 
     Returns:
-        Partial state update dict with raw_listings and current_phase.
+        Partial state update with raw_listings, current_phase and sourcing_report.
     """
-    logger.info(
-        "Sourcing agent started",
-        extra={"run_id": state.run_id, "current_phase": state.current_phase},
-    )
-
+    logger.info("Sourcing agent started", extra={"run_id": state.run_id, "current_phase": state.current_phase})
     # Run parameters (POST /api/v1/runs) travel in graph state; /analyze may omit districts.
     districts = state.districts or ANALYZE_FALLBACK_DISTRICTS
     cap = state.max_listings_per_district
-
     if state.use_mock_data:
-        raw_listings = cap_per_district(_load_mock_raw_listings(), cap, scope=districts)
-        logger.info(
-            "Mock data fast-path",
-            extra={"run_id": state.run_id, "districts": districts, "cap": cap, "listing_count": len(raw_listings)},
-        )
-        return {
-            "raw_listings": raw_listings,
-            "current_phase": "sourcing_complete",
-            "errors": [],
-        }
+        return _source_demo(districts, cap, state.run_id)
 
     settings = get_settings()
     missing = settings.missing_for_live_runs()
     if missing:
-        message = f"Live sourcing needs {', '.join(missing)}"
         logger.error("Sourcing agent cannot run live", extra={"run_id": state.run_id, "missing": missing})
-        return {
-            "current_phase": "sourcing_failed",
-            "errors": [{"phase": "sourcing", "error": message, "run_id": state.run_id}],
-        }
-    try:
-        messages = build_sourcing_prompt(districts, cap)
-        content = await _run_tool_call_loop(messages, settings.litellm_model)
-        raw_listings = cap_per_district(_parse_raw_listings(content), cap)
-        logger.info(
-            "Sourcing agent completed",
-            extra={"run_id": state.run_id, "listing_count": len(raw_listings)},
-        )
-        return {"raw_listings": raw_listings, "current_phase": "sourcing_complete"}
-    except IngestionError as exc:
-        logger.error(
-            "Sourcing agent failed with ingestion error",
-            exc_info=True,
-            extra={"run_id": state.run_id},
-        )
-        return {
-            "current_phase": "sourcing_failed",
-            "errors": [{"phase": "sourcing", "error": str(exc), "run_id": state.run_id}],
-        }
-    except Exception as exc:
-        logger.error(
-            "Sourcing agent failed unexpectedly",
-            exc_info=True,
-            extra={"run_id": state.run_id},
-        )
-        return {
-            "current_phase": "sourcing_failed",
-            "errors": [{"phase": "sourcing", "error": str(exc), "run_id": state.run_id}],
-        }
+        return _sourcing_failed(state.run_id, SourcingReport(), f"Live sourcing needs {', '.join(missing)}")
+    return await _source_live(districts, cap, state.run_id, settings.litellm_model)

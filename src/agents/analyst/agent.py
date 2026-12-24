@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import litellm
 from litellm.exceptions import RateLimitError
 
 from src.agents.analyst.prompts import ANALYST_TOOLS, build_analyst_prompt
+from src.core import llm
 from src.core.config import get_settings
 from src.core.exceptions import DataLayerError
 from src.core.logging_setup import get_logger
@@ -157,7 +157,7 @@ async def _run_analyst_tool_loop(
     MAX_RETRIES = 3  # noqa: N806
     for attempt in range(MAX_RETRIES):
         try:
-            response = await litellm.acompletion(
+            response = await llm.acompletion(
                 model=model, messages=messages, tools=ANALYST_TOOLS,
                 tool_choice="auto", temperature=0.0,
             )
@@ -187,7 +187,7 @@ async def _run_analyst_tool_loop(
             {"role": "tool", "tool_call_id": tool_call.id, "content": tool_result}
         )
 
-    final_response = await litellm.acompletion(
+    final_response = await llm.acompletion(
         model=model, messages=messages, temperature=0.0
     )
     return final_response.choices[0].message.content or ""

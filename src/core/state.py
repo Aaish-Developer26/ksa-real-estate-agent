@@ -128,6 +128,9 @@ class AgentState(BaseModel):
         max_listings_per_district: Cap on sourced listings per district.
         data_funnel: Cleaning funnel — found, valid, dropped and dropped
             counts by reason.
+        sourcing_report: What sourcing did — queries, results per query,
+            search errors, parse/cap counts, outcome and reason (see
+            ``src.agents.sourcing.report.SourcingReport.to_payload``).
     """
 
     run_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -135,6 +138,7 @@ class AgentState(BaseModel):
     districts: list[str] = Field(default_factory=list)
     max_listings_per_district: int = 10
     data_funnel: dict[str, Any] = Field(default_factory=dict)
+    sourcing_report: dict[str, Any] = Field(default_factory=dict)
     created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
     current_phase: str = "initialized"
     errors: Annotated[list[dict[str, str]], operator.add] = Field(

@@ -7,7 +7,14 @@ import logging
 import sys
 from datetime import datetime, timezone
 
-_NOISY_LOGGERS: list[str] = ["httpx", "httpcore", "urllib3", "asyncio", "celery"]
+# Kept at WARNING: transport chatter, and LiteLLM's DEBUG dump of every raw
+# response (the active model is logged once by src.core.llm instead).
+_NOISY_LOGGERS: list[str] = ["httpx", "httpcore", "urllib3", "asyncio", "celery", "kombu", "amqp", "LiteLLM"]
+
+# Attributes every LogRecord has; anything else came from ``extra={...}``.
+_RECORD_ATTRS: frozenset[str] = frozenset(
+    vars(logging.LogRecord("", logging.INFO, "", 0, "", (), None))
+) | {"message", "asctime", "taskName"}
 
 
 class JSONFormatter(logging.Formatter):
@@ -22,7 +29,10 @@ class JSONFormatter(logging.Formatter):
         Returns:
             A single-line JSON string containing timestamp, level,
             logger name, message, module, function, line number, and
-            formatted exception info (or null if no exception occurred).
+            formatted exception info (or null if no exception occurred),
+            followed by any ``extra={...}`` fields (e.g. ``run_id``).
+            Extras never overwrite the standard fields; values that are not
+            JSON-serialisable are rendered with ``str``.
         """
         payload: dict[str, object] = {
             "timestamp": datetime.fromtimestamp(
@@ -38,11 +48,18 @@ class JSONFormatter(logging.Formatter):
             if record.exc_info
             else None,
         }
-        return json.dumps(payload)
+        for key, value in vars(record).items():
+            if key not in _RECORD_ATTRS and key not in payload:
+                payload[key] = value
+        return json.dumps(payload, default=str)
 
 
 def setup_logging(log_level: str = "DEBUG") -> None:
-    """Configure the root logger to emit structured JSON to stdout.
+    """Configure the root logger to emit structured JSON to the process stdout.
+
+    Writes to ``sys.__stdout__`` (the real stream), not ``sys.stdout``: a
+    Celery worker replaces ``sys.stdout`` with a logging proxy, and a root
+    handler writing into that proxy loops back into logging and is dropped.
 
     Args:
         log_level: The minimum log level for the root logger
@@ -52,7 +69,7 @@ def setup_logging(log_level: str = "DEBUG") -> None:
     for handler in list(root_logger.handlers):
         root_logger.removeHandler(handler)
 
-    stream_handler = logging.StreamHandler(stream=sys.stdout)
+    stream_handler = logging.StreamHandler(stream=sys.__stdout__ or sys.stdout)
     stream_handler.setFormatter(JSONFormatter())
     root_logger.addHandler(stream_handler)
     root_logger.setLevel(log_level)

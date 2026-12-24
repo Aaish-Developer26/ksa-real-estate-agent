@@ -140,6 +140,23 @@ def build_investment_report(state: AgentState) -> str:
     return "\n".join(lines)
 
 
+def no_data_reason(state: AgentState) -> str | None:
+    """Why a run has no data, when sourcing itself came back empty.
+
+    Args:
+        state: State after sourcing/cleaning.
+
+    Returns:
+        The sourcing report's reason (e.g. "search returned 0 results")
+        when nothing was found, else None (cleaning's drop reasons, shown
+        in the funnel, explain the rest).
+    """
+    if state.data_funnel.get("found", 0):
+        return None
+    reason = state.sourcing_report.get("reason")
+    return str(reason) if reason else None
+
+
 def build_no_data_report(state: AgentState) -> str:
     """Short report for a run that produced no usable listings.
 
@@ -160,6 +177,7 @@ def build_no_data_report(state: AgentState) -> str:
         "──────────────────",
         f"Districts: {scope}",
         funnel_line(state.data_funnel) or "No listings were sourced.",
+        *([f"Reason: {reason}"] if (reason := no_data_reason(state)) else []),
         "Analysis, risk assessment and report generation were skipped (no LLM calls).",
         RULE,
     ]

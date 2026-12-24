@@ -8,7 +8,7 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 
 from src.core.exceptions import KSAAgentError
-from src.core.logging_setup import get_logger, setup_logging
+from src.core.logging_setup import get_logger
 from src.workers.celery_app import celery_app
 
 logger = get_logger(__name__)
@@ -257,12 +257,18 @@ async def _run_pipeline_async(
         no_data = phase == "no_data"
         run_status = "failed" if run_failed else "completed_no_data" if no_data else "completed"
         funnel = final_values.get("data_funnel") or {}
+        sourcing_reason = (final_values.get("sourcing_report") or {}).get("reason")
+        no_data_message = (
+            f"No usable listings: {sourcing_reason}"
+            if sourcing_reason and not funnel.get("found")
+            else "No usable listings"
+        )
         # Terminal event first, then status: the SSE stream ends once it sees a
         # terminal status, and must have the final event by then.
         await emitter.emit(
             RUN_NODE,
             "failed" if run_failed else "completed",
-            report.splitlines()[0] if run_failed and report else "No usable listings" if no_data else None,
+            report.splitlines()[0] if run_failed and report else no_data_message if no_data else None,
             {**counts, "outcome": "no_data" if no_data else run_status, "funnel": funnel},
         )
         await run_repo.finish_run(run_id, run_status, report, len(cleaned_listings), funnel)
@@ -323,9 +329,10 @@ def run_analysis_pipeline(
     Returns:
         Pipeline result dict with status and report.
     """
-    setup_logging()
     logger.info(
-        "Celery task started", extra={"run_id": run_id, "task_id": self.request.id}
+        "Celery task started: run_id=%s mode=%s districts=%s cap=%d",
+        run_id, "demo" if use_mock_data else "live", ",".join(districts), max_listings_per_district,
+        extra={"run_id": run_id, "task_id": self.request.id},
     )
 
     try:
@@ -336,6 +343,12 @@ def run_analysis_pipeline(
                 max_listings_per_district=max_listings_per_district,
                 use_mock_data=use_mock_data,
             )
+        )
+        log = logger.error if result.get("status") == "failed" else logger.info
+        log(
+            "Celery task finished: run_id=%s status=%s",
+            run_id, result.get("status"),
+            extra={"run_id": run_id, "task_id": self.request.id, "error": result.get("error")},
         )
         return result
 

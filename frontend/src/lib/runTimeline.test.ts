@@ -126,3 +126,23 @@ describe("buildRunProgress — no usable listings", () => {
     expect(buildRunProgress([event(1, "run", "started"), event(2, "run", "completed", { outcome: "completed" })]).status).toBe("completed");
   });
 });
+
+describe("buildRunProgress — sourcing report", () => {
+  const report = { mode: "live", queries: [{ tool: "search_real_estate", query: "Olaya", results: 0, error: "HTTP 401" }], search_errors: 1, outcome: "failed", reason: "All 1 searches failed" };
+
+  it("reads the report from the sourcing step, completed or failed", () => {
+    const progress = buildRunProgress([
+      event(1, "run", "started", { mode: "live" }),
+      event(2, "sourcing_agent", "started"),
+      event(3, "sourcing_agent", "failed", { sourcing: report }, "All 1 searches failed"),
+      event(4, "run", "failed", {}, "Pipeline failed at phase: sourcing_failed"),
+    ]);
+    expect(progress.sourcing?.outcome).toBe("failed");
+    expect(progress.sourcing?.queries[0]?.error).toBe("HTTP 401");
+    expect(progress.message).toBe("All 1 searches failed");
+  });
+
+  it("is null for runs recorded before sourcing reports existed", () => {
+    expect(buildRunProgress([event(1, "sourcing_agent", "completed", { raw: 3 })]).sourcing).toBeNull();
+  });
+});

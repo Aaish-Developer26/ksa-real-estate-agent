@@ -50,6 +50,9 @@ class Settings(BaseSettings):
 
     Attributes:
         litellm_model: Active LiteLLM model, e.g. ``openai/gpt-4o-mini``.
+        llm_reasoning_effort: ``reasoning_effort`` sent to OpenAI reasoning
+            models (gpt-5.x, gpt-6.x, o-series) only; ``"none"`` disables
+            reasoning so function tools work in Chat Completions.
         openai_api_key: OpenAI key (required when the model is ``openai/…``).
         groq_api_key: Groq key (required when the model is ``groq/…``).
         gemini_api_key: Gemini key (``GEMINI_API_KEY``, or legacy ``GOOGLE_API_KEY``).
@@ -72,6 +75,7 @@ class Settings(BaseSettings):
 
     # LLM Configuration — keys are optional; the active provider's is validated below.
     litellm_model: str = "openai/gpt-4o-mini"
+    llm_reasoning_effort: str = "none"
     openai_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = Field(

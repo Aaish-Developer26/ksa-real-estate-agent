@@ -8,6 +8,7 @@ import { RecentRuns } from "../components/runs/RecentRuns";
 import { RunForm } from "../components/runs/RunForm";
 import { RunFunnel } from "../components/runs/RunFunnel";
 import { RunOutcome } from "../components/runs/RunOutcome";
+import { RunSourcing } from "../components/runs/RunSourcing";
 import { RunTimeline } from "../components/runs/RunTimeline";
 import { Card } from "../components/ui/Card";
 import { CardHeader } from "../components/ui/CardHeader";
@@ -79,6 +80,7 @@ export function RunPage() {
             )}
           </Card>
           {runId && !runQuery.error && funnel && <RunFunnel funnel={funnel} />}
+          {runId && !runQuery.error && progress.sourcing && <RunSourcing report={progress.sourcing} />}
           {runId && !runQuery.error && (
             <RunOutcome
               progress={progress}

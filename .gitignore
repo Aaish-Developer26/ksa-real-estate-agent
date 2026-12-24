@@ -33,7 +33,7 @@ Thumbs.db
 .claude/
 
 # Test scripts created during development
-test_*.py
+/test_*.py
 check_result.py
 
 intructions.txt

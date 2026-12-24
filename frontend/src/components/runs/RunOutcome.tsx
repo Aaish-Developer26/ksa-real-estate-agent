@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { DataFunnel, RunDetail } from "../../api/types";
 import { modeOfRun, withDataMode } from "../../lib/dataMode";
 import { funnelReasons, noDataHint } from "../../lib/runFunnel";
+import { sourcingExplanation } from "../../lib/sourcingReport";
 import type { RunProgress } from "../../lib/runTimeline";
 import { Card } from "../ui/Card";
 import { CardHeader } from "../ui/CardHeader";
@@ -41,8 +42,17 @@ function RunAgainButton({ onClick, disabled }: { onClick: () => void; disabled: 
   );
 }
 
-function NoUsableListings({ funnel, onRunAgain, runAgainDisabled }: { funnel: DataFunnel | null; onRunAgain: () => void; runAgainDisabled: boolean }) {
+interface NoUsableListingsProps {
+  funnel: DataFunnel | null;
+  sourcingHint: string | null;
+  onRunAgain: () => void;
+  runAgainDisabled: boolean;
+}
+
+function NoUsableListings({ funnel, sourcingHint, onRunAgain, runAgainDisabled }: NoUsableListingsProps) {
   const reasons = funnel ? funnelReasons(funnel) : [];
+  // Nothing sourced: sourcing knows why. Otherwise cleaning's drop reasons do.
+  const hint = (!funnel || funnel.found === 0) && sourcingHint ? sourcingHint : noDataHint(funnel);
   return (
     <Card role="status" className="flex min-w-0 flex-col gap-3 border-warn/40">
       <div className="flex items-center gap-2">
@@ -62,7 +72,7 @@ function NoUsableListings({ funnel, onRunAgain, runAgainDisabled }: { funnel: Da
           ))}
         </ul>
       )}
-      <p className="text-sm">{noDataHint(funnel)}</p>
+      <p className="text-sm">{hint}</p>
       <div>
         <RunAgainButton onClick={onRunAgain} disabled={runAgainDisabled} />
       </div>
@@ -72,7 +82,8 @@ function NoUsableListings({ funnel, onRunAgain, runAgainDisabled }: { funnel: Da
 
 export function RunOutcome({ progress, run, funnel, onRunAgain, runAgainDisabled }: RunOutcomeProps) {
   if (progress.status === "completed_no_data") {
-    return <NoUsableListings funnel={funnel} onRunAgain={onRunAgain} runAgainDisabled={runAgainDisabled} />;
+    const sourcingHint = progress.sourcing ? sourcingExplanation(progress.sourcing) : null;
+    return <NoUsableListings funnel={funnel} sourcingHint={sourcingHint} onRunAgain={onRunAgain} runAgainDisabled={runAgainDisabled} />;
   }
   if (progress.status === "completed") {
     return (

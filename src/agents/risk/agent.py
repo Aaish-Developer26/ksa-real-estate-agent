@@ -103,7 +103,7 @@ async def risk_node(state: AgentState) -> dict[str, Any]:
     }
 
     try:
-        import litellm
+        from src.core import llm
 
         narrative_messages = [
             {
@@ -127,7 +127,7 @@ async def risk_node(state: AgentState) -> dict[str, Any]:
             },
         ]
 
-        narrative_response = await litellm.acompletion(
+        narrative_response = await llm.acompletion(
             model=settings.litellm_model,
             messages=narrative_messages,
             temperature=0.2,

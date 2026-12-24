@@ -126,8 +126,10 @@ async def stream_with_events(
     """Run the graph, emitting a started/finished event per node.
 
     Uses LangGraph's ``tasks`` stream mode: a chunk with ``input`` marks a
-    node start, a chunk with ``result`` its finish. If a node raises, a
-    "failed" event is emitted for it and the exception is re-raised.
+    node start, a chunk with ``result`` its finish. A node's finish event
+    carries its phase, the data funnel (cleaning) and the sourcing report
+    (sourcing, under ``sourcing``). If a node raises, a "failed" event is
+    emitted for it and the exception is re-raised.
 
     Args:
         graph: Compiled LangGraph graph.
@@ -153,9 +155,11 @@ async def stream_with_events(
             status, message = node_outcome(writes)
             phase = writes.get("current_phase")
             funnel = writes.get("data_funnel")
+            sourcing = writes.get("sourcing_report")
             extra = {
                 **({"phase": phase} if isinstance(phase, str) else {}),
                 **({"funnel": funnel} if isinstance(funnel, Mapping) else {}),
+                **({"sourcing": sourcing} if isinstance(sourcing, Mapping) and sourcing else {}),
             }
             await emitter.emit(name, status, message, {**counts, **extra})
             logger.info("Pipeline node finished", extra={"run_id": emitter.run_id, "node": name, "node_status": status})

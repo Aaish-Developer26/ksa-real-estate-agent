@@ -170,6 +170,33 @@ export interface DataFunnel {
   dropped: number;
   dropped_by_reason: Record<DropReason, number>;
 }
+/** One search the sourcing agent made (live runs). */
+export interface SourcingQuery {
+  tool: string;
+  query: string;
+  results: number;
+  /** Error message when the search call failed. */
+  error: string | null;
+}
+
+export type SourcingOutcome = "ok" | "no_results" | "no_listings_extracted" | "failed";
+
+/** What sourcing did, carried by the sourcing step's event payload (`sourcing`). */
+export interface SourcingReport {
+  mode: PipelineMode;
+  queries: SourcingQuery[];
+  tool_calls: number;
+  tool_skips: number;
+  answered_without_tools: boolean;
+  search_errors: number;
+  first_error: string | null;
+  results_total: number;
+  items_parsed: number;
+  items_kept: number;
+  outcome: SourcingOutcome;
+  /** Plain-language reason when the result is empty or failed. */
+  reason: string | null;
+}
 export type RunEventStatus = "started" | "completed" | "failed";
 export type PipelineMode = "demo" | "live";
 export interface RunCreateRequest {

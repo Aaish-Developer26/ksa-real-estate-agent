@@ -82,3 +82,20 @@ def canonical_district(raw_location: str | None) -> str | None:
         if pattern.search(text):
             return canonical
     return None
+
+
+def display_name(district: str) -> str:
+    """Human-readable name of a district, as used in search queries and reports.
+
+    Canonical ids use underscores ("Al_Malqa"); people and search engines
+    use spaces ("Al Malqa"). The display name is the first alias.
+
+    Args:
+        district: Canonical district id (or any other name, passed through
+            with underscores replaced by spaces).
+
+    Returns:
+        The display name, e.g. "Al Malqa" for "Al_Malqa", "KAFD" for "KAFD".
+    """
+    aliases = CANONICAL_DISTRICTS.get(district)
+    return aliases[0] if aliases else district.replace("_", " ")

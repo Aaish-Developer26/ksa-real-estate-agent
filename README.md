@@ -872,6 +872,21 @@ curl -N http://localhost:8000/api/v1/runs/$RUN/stream
 > (found → valid → dropped by reason), returned by `GET /runs/{id}`. A run with
 > 0 valid listings ends as **`completed_no_data`** and skips the Analyst, Risk
 > and Report LLM calls.
+>
+> **Sourcing reports what it did and fails loudly** (Phase 6E.3a): the
+> `sourcing_agent` event payload carries `sourcing` — every query sent, results
+> per query, search errors (count + first message), tool calls, listings parsed
+> and kept after the cap, and whether the model answered without calling a tool.
+> Queries use district display names ("Al Malqa", not `Al_Malqa`). If every
+> search fails, or the model twice answers without searching (it is reminded
+> once), sourcing **fails** with that reason. Searches that return 0 results end
+> the run as `completed_no_data` with the reason "search returned 0 results".
+> The Run page shows this report under the funnel.
+>
+> **Worker logs**: the Celery worker uses the app's JSON logging (it handles
+> Celery's `setup_logging` signal), so agent logs — and `Celery task started` /
+> `Celery task finished` with `run_id` — appear in the worker terminal.
+> `extra={...}` fields such as `run_id` are included in every JSON log line.
 
 ---
 
@@ -921,6 +936,7 @@ risk_faithfulness:      0.87  [PASS ≥0.75]
 | Phase 6E | Run Pipeline page: live agent timeline over SSE (`/api/v1/runs`) | ✅ |
 | Phase 6E.1 | Optional provider keys + startup validation; per-run Demo/Live; `data_mode` analytics | ✅ |
 | Phase 6E.2 | Runs honour districts/cap; canonical districts; data funnel; `completed_no_data` | ✅ |
+| Phase 6E.3a | Worker logs visible; sourcing report per run; fail-loud sourcing; display-name queries | ✅ |
 | Phase 7 | Next.js dashboard upgrade, advanced analytics | 📋 |
 | Phase 8 | Live data integration (Aqar.sa, Bayut.sa) | 📋 |
 

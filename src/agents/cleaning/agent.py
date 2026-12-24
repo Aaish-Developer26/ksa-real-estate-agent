@@ -15,7 +15,6 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
-import litellm
 from pydantic import ValidationError
 
 from src.agents.cleaning.normalizer import (
@@ -28,6 +27,7 @@ from src.agents.cleaning.normalizer import (
 )
 from src.agents.cleaning.prompts import build_cleaning_prompt
 from src.agents.cleaning.triage import build_funnel, precheck, scope_check
+from src.core import llm
 from src.core.config import get_settings
 from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, canonical_district
 from src.core.logging_setup import get_logger
@@ -149,7 +149,7 @@ async def _semantic_pass(
 
         try:
             messages = build_cleaning_prompt(batch)
-            response = await litellm.acompletion(
+            response = await llm.acompletion(
                 model=model, messages=messages, temperature=0.1
             )
             content = response.choices[0].message.content or ""

@@ -2,12 +2,28 @@
 
 from __future__ import annotations
 
-from celery import Celery
+from typing import Any
+
+from celery import Celery, signals
 
 from src.core.config import get_settings
-from src.core.logging_setup import get_logger
+from src.core.logging_setup import get_logger, setup_logging
 
 logger = get_logger(__name__)
+
+
+@signals.setup_logging.connect  # type: ignore[untyped-decorator]
+def _configure_worker_logging(**_: Any) -> None:
+    """Use the app's JSON logging in the worker instead of Celery's own.
+
+    Connecting to ``setup_logging`` stops Celery from installing its root
+    handlers (and from hijacking the root logger), so app logs from every
+    agent reach the worker terminal as structured JSON.
+
+    Args:
+        **_: Signal keyword arguments (unused).
+    """
+    setup_logging(get_settings().log_level)
 
 
 def create_celery_app() -> Celery:
