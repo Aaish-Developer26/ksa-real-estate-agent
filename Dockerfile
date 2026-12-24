@@ -29,6 +29,7 @@ RUN poetry config virtualenvs.create false \
 COPY src/ ./src/
 COPY data/ ./data/
 COPY evals/ ./evals/
+COPY scripts/ ./scripts/
 
 # Create non-root user for security
 RUN useradd --create-home --shell /bin/bash agent \
