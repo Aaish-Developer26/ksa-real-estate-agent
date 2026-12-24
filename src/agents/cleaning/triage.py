@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from collections import Counter
 from typing import Any, Literal
-from urllib.parse import urlparse
+
+from src.agents.sourcing.portals import classify
 
 DropReason = Literal[
     "non_listing_url",
@@ -29,37 +30,23 @@ DROP_REASONS: tuple[DropReason, ...] = (
     "failed_validation",
 )
 
-_NON_LISTING_SEGMENTS = frozenset({
-    "search", "results", "news", "blog", "blogs", "article", "articles", "category",
-    "categories", "tag", "tags", "help", "about", "contact", "login", "signup", "guides",
-})
-_SEARCH_QUERY_KEYS = ("q=", "query=", "search=", "keyword=")
-
-
 def is_listing_url(url: str | None) -> bool:
-    """Heuristic: does the URL point at a single listing page?
+    """Does the URL point at a single listing page?
 
-    Home pages, search/news/blog pages and URLs without an id-like path
-    segment (one containing a digit) are not listings. A missing URL is
-    not evidence either way and is accepted.
+    Uses the per-portal classifier (Bayut, Aqar, Property Finder, Wasalt
+    patterns; a conservative generic rule for other hosts), so portal
+    index, pagination and filter pages are rejected. A missing URL is not
+    evidence either way and is accepted.
 
     Args:
         url: Source URL of the listing.
 
     Returns:
-        True if the URL plausibly identifies one listing.
+        True if the URL identifies one listing.
     """
     if not url:
         return True
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return False
-    segments = [segment.lower() for segment in parsed.path.split("/") if segment]
-    if not segments or any(segment in _NON_LISTING_SEGMENTS for segment in segments):
-        return False
-    if any(key in parsed.query.lower() for key in _SEARCH_QUERY_KEYS):
-        return False
-    return any(any(char.isdigit() for char in segment) for segment in segments)
+    return classify(url).is_single_listing
 
 
 def precheck(entry: dict[str, Any]) -> DropReason | None:

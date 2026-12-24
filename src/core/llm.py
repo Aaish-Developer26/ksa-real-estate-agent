@@ -90,6 +90,8 @@ async def acompletion(*, model: str, **params: Any) -> Any:
         reasoning_effort=get_settings().llm_reasoning_effort,
         **params,
     )
+    # One line per call, so a run's LLM usage can be counted from the logs.
+    logger.info("LLM call: model=%s tools=%s", model, "tools" in params, extra={"llm_call": True})
     return await litellm.acompletion(**kwargs)
 
 

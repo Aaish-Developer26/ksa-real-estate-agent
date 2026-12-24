@@ -43,3 +43,34 @@ async def test_unusable_listings_skip_analyst_risk_and_report() -> None:
     assert final["data_funnel"]["dropped_by_reason"]["missing_price"] == 1
     assert final["data_funnel"]["dropped_by_reason"]["missing_area"] == 1
     assert "NO USABLE LISTINGS" in final["investment_report"]
+
+
+async def test_live_run_with_no_usable_search_results_ends_no_data_with_reason() -> None:
+    """Searches return only portal index pages: completed_no_data, sourcing reason in the report, no LLM."""
+    index_pages = [
+        {"url": "https://www.bayut.sa/en/for-sale/villas/riyadh/north-riyadh/al-olaya/page-2/", "title": "Villas", "snippet": "450+"},
+        {"url": "https://sa.aqar.fm/en/villa-for-sale/riyadh/170", "title": "Villas for sale - Page 170", "snippet": "SAR 2,000,000 300m²"},
+    ]
+    graph = build_graph()
+    config = {"configurable": {"thread_id": "live-no-data-test"}}
+    visited: list[str] = []
+    with (
+        patch("src.mcp_servers.search_server.server._brave_search", new=AsyncMock(return_value=index_pages)),
+        patch("litellm.acompletion", new=AsyncMock()) as llm,
+    ):
+        async for chunk in graph.astream(
+            AgentState(run_id="r", use_mock_data=False, districts=["Olaya"], max_listings_per_district=5),
+            config=config,  # type: ignore[arg-type]
+            stream_mode="tasks",
+        ):
+            if "input" in chunk:
+                visited.append(chunk["name"])
+    final = graph.get_state(config).values  # type: ignore[arg-type]
+
+    llm.assert_not_awaited()
+    assert visited == ["sourcing_agent", "cleaning_agent", "no_data_node"]
+    assert final["current_phase"] == "no_data"
+    report = final["sourcing_report"]
+    assert report["outcome"] == "no_usable_listings" and report["queries_used"] == 8
+    assert report["dropped"]["not_single_listing"] == 16
+    assert "Reason: searches returned 16 results, but none was a single listing" in final["investment_report"]

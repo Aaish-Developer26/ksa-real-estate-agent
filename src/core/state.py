@@ -28,6 +28,11 @@ class RawListing(BaseModel):
         rera_number: RERA registration number, if disclosed.
         is_waqf: Whether the source flagged this property as Waqf.
         scraped_at: ISO 8601 timestamp of when the listing was scraped.
+        portal: Source portal of a live listing ("bayut", "aqar", …).
+        price_source: Where the price came from in the search result
+            ("title" or "snippet"); None for demo data.
+        area_source: Where the area came from ("title" or "snippet").
+        area_issue: Why an area was not trusted (e.g. "sqft_suspect").
     """
 
     listing_id: str | None = None
@@ -41,6 +46,10 @@ class RawListing(BaseModel):
     rera_number: str | None = None
     is_waqf: bool = False
     scraped_at: str | None = None
+    portal: str | None = None
+    price_source: Literal["title", "snippet"] | None = None
+    area_source: Literal["title", "snippet"] | None = None
+    area_issue: str | None = None
 
 
 class CleanedListing(BaseModel):

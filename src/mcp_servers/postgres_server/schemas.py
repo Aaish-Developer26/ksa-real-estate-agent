@@ -144,6 +144,14 @@ ADD_RUN_DATA_FUNNEL: str = """
 ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS data_funnel JSONB;
 """
 
+# Phase 6E.3b: where a live listing's values came from (search-result snippets).
+ADD_RAW_LISTING_PROVENANCE: str = """
+ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS portal TEXT;
+ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS price_source TEXT;
+ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS area_source TEXT;
+ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS area_issue TEXT;
+"""
+
 CREATE_ANALYSIS_RUNS_CREATED_INDEX: str = (
     "CREATE INDEX IF NOT EXISTS idx_analysis_runs_created_at "
     "ON analysis_runs(created_at DESC);"
@@ -163,4 +171,5 @@ ALL_SCHEMAS: list[str] = [
     CREATE_ANALYSIS_RUNS_CREATED_INDEX,
     ADD_DATA_MODE_COLUMNS,
     ADD_RUN_DATA_FUNNEL,
+    ADD_RAW_LISTING_PROVENANCE,
 ]

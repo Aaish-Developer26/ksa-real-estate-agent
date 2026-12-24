@@ -161,8 +161,10 @@ class ListingRepository:
                     INSERT INTO raw_listings (
                         run_id, listing_id, source_url, raw_title, raw_price,
                         raw_area, raw_location, raw_property_type,
-                        raw_description, rera_number, is_waqf, scraped_at, is_mock
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                        raw_description, rera_number, is_waqf, scraped_at, is_mock,
+                        portal, price_source, area_source, area_issue
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                              $14, $15, $16, $17)
                     ON CONFLICT (run_id, listing_id) DO NOTHING
                     """,
                     [
@@ -180,6 +182,10 @@ class ListingRepository:
                             listing.get("is_waqf", False),
                             _parse_timestamp(listing.get("scraped_at")),
                             is_mock,
+                            listing.get("portal"),
+                            listing.get("price_source"),
+                            listing.get("area_source"),
+                            listing.get("area_issue"),
                         )
                         for listing in listings
                     ],

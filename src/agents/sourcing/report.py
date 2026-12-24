@@ -1,4 +1,4 @@
-"""What one sourcing run did: searches, results, errors and why it ended as it did.
+"""What one sourcing run did: searches, per-portal yield, drops and why it ended as it did.
 
 Pure data and rules (no I/O). The report travels in graph state as a plain
 dict (``AgentState.sourcing_report``) and in the sourcing run event payload.
@@ -10,80 +10,139 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-SourcingOutcome = Literal["ok", "no_results", "no_listings_extracted", "failed"]
+SourcingOutcome = Literal["ok", "no_results", "no_usable_listings", "failed"]
+
+SourcingDropReason = Literal[
+    "not_single_listing",
+    "missing_price",
+    "missing_area",
+    "sqft_suspect",
+    "unknown_district",
+    "out_of_scope",
+    "duplicate",
+    "over_cap",
+]
+
+# Display / payload order.
+SOURCING_DROP_REASONS: tuple[SourcingDropReason, ...] = (
+    "not_single_listing",
+    "missing_price",
+    "missing_area",
+    "sqft_suspect",
+    "unknown_district",
+    "out_of_scope",
+    "duplicate",
+    "over_cap",
+)
 
 REASON_NO_RESULTS = "search returned 0 results"
 
 
 class SearchQueryResult(BaseModel):
-    """One search tool call.
+    """One search query.
 
     Attributes:
-        tool: Tool name the model called.
+        district: Canonical district the query was for.
         query: Query string sent to the search API.
-        results: Number of results returned (0 when the call failed).
+        results: Results returned (0 when the call failed).
+        single_listings: Results whose URL is a single listing.
+        kept: Listings kept from this query.
         error: Error message when the call raised, else None.
     """
 
-    tool: str
+    district: str
     query: str
     results: int = 0
+    single_listings: int = 0
+    kept: int = 0
     error: str | None = None
+
+
+class PortalStats(BaseModel):
+    """Yield of one portal across the run's searches.
+
+    Attributes:
+        results: Search results from this portal.
+        single_listings: …whose URL is a single listing (duplicates excluded).
+        with_price: …single listings with a price in the title/snippet.
+        with_area: …with an area in m².
+        with_both: …with both.
+        kept: Listings kept (also in scope and under the cap).
+    """
+
+    results: int = 0
+    single_listings: int = 0
+    with_price: int = 0
+    with_area: int = 0
+    with_both: int = 0
+    kept: int = 0
 
 
 class SourcingReport(BaseModel):
     """Collects what a sourcing run did; finalised by ``finish``.
 
     Attributes:
-        mode: "live" (search + LLM) or "demo" (mock dataset).
-        queries: Every search tool call, in order.
-        tool_calls: Number of tool calls the model made.
-        tool_skips: Times the model answered without calling a tool.
-        items_parsed: Listings parsed from the model's final answer.
-        items_kept: Listings kept after the per-district cap.
+        mode: "live" (search API) or "demo" (mock dataset).
+        query_budget: Maximum queries for the run (per-district budget × districts).
+        queries: Every query sent, in order.
+        portals: Yield per portal ("bayut", "aqar", …, "other").
+        dropped: Results not kept, by reason.
+        items_parsed: Demo only — listings in the mock dataset.
+        items_kept: Listings handed to cleaning.
+        llm_calls: LLM calls made by sourcing (0: extraction is deterministic).
         outcome: How sourcing ended.
         reason: Plain-language reason for an empty or failed result.
     """
 
     mode: Literal["live", "demo"] = "live"
+    query_budget: int = 0
     queries: list[SearchQueryResult] = Field(default_factory=list)
-    tool_calls: int = 0
-    tool_skips: int = 0
+    portals: dict[str, PortalStats] = Field(default_factory=dict)
+    dropped: dict[str, int] = Field(default_factory=dict)
     items_parsed: int = 0
     items_kept: int = 0
+    llm_calls: int = 0
     outcome: SourcingOutcome = "ok"
     reason: str | None = None
 
     @property
     def search_errors(self) -> int:
-        """Number of search calls that raised."""
+        """Number of queries that raised."""
         return sum(1 for query in self.queries if query.error)
 
     @property
     def first_error(self) -> str | None:
-        """Message of the first failed search call, if any."""
+        """Message of the first failed query, if any."""
         return next((query.error for query in self.queries if query.error), None)
 
     @property
     def results_total(self) -> int:
-        """Search results across all calls."""
+        """Search results across all queries."""
         return sum(query.results for query in self.queries)
 
     @property
     def all_searches_failed(self) -> bool:
-        """True when at least one search ran and every one of them failed."""
+        """True when at least one query ran and every one of them failed."""
         return bool(self.queries) and self.search_errors == len(self.queries)
 
-    def record_search(self, tool: str, query: str, results: int, error: str | None = None) -> None:
-        """Append one search tool call.
+    def portal(self, name: str) -> PortalStats:
+        """Stats for a portal, created on first use.
 
         Args:
-            tool: Tool name.
-            query: Query sent.
-            results: Results returned.
-            error: Error message if the call raised.
+            name: Portal name.
+
+        Returns:
+            The portal's stats (mutable).
         """
-        self.queries.append(SearchQueryResult(tool=tool, query=query, results=results, error=error))
+        return self.portals.setdefault(name, PortalStats())
+
+    def drop(self, reason: SourcingDropReason) -> None:
+        """Count one dropped result.
+
+        Args:
+            reason: Why it was not kept.
+        """
+        self.dropped[reason] = self.dropped.get(reason, 0) + 1
 
     def fail(self, reason: str) -> SourcingReport:
         """Mark sourcing failed.
@@ -97,24 +156,30 @@ class SourcingReport(BaseModel):
         self.outcome, self.reason = "failed", reason
         return self
 
-    def finish(self, items_parsed: int, items_kept: int) -> SourcingReport:
-        """Record the parse/cap counts and derive the outcome of a non-failed run.
+    def _top_drops(self) -> str:
+        top = sorted(((count, reason) for reason, count in self.dropped.items() if count), reverse=True)[:3]
+        return ", ".join(f"{reason} {count}" for count, reason in top)
+
+    def finish(self, items_kept: int) -> SourcingReport:
+        """Record the kept count and derive the outcome of a non-failed run.
 
         Args:
-            items_parsed: Listings parsed from the model's answer.
-            items_kept: Listings kept after the cap.
+            items_kept: Listings handed to cleaning.
 
         Returns:
             This report.
         """
-        self.items_parsed, self.items_kept = items_parsed, items_kept
+        self.items_kept = items_kept
         if self.outcome == "failed" or items_kept > 0:
             return self
         if self.results_total == 0:
             self.outcome, self.reason = "no_results", REASON_NO_RESULTS
         else:
-            self.outcome = "no_listings_extracted"
-            self.reason = f"the model extracted 0 listings from {self.results_total} search results"
+            self.outcome = "no_usable_listings"
+            self.reason = (
+                f"searches returned {self.results_total} results, but none was a single listing "
+                f"with price, area and a selected district ({self._top_drops()})"
+            )
         if self.search_errors:
             self.reason += f" ({self.search_errors} of {len(self.queries)} searches failed: {self.first_error})"
         return self
@@ -123,11 +188,13 @@ class SourcingReport(BaseModel):
         """JSON-serialisable form for graph state and run events.
 
         Returns:
-            The report fields plus the derived error counts.
+            The report fields plus derived counts; ``dropped`` lists every
+            reason (0 when none).
         """
         return {
             **self.model_dump(),
-            "answered_without_tools": self.tool_skips > 0,
+            "dropped": {reason: self.dropped.get(reason, 0) for reason in SOURCING_DROP_REASONS},
+            "queries_used": len(self.queries),
             "search_errors": self.search_errors,
             "first_error": self.first_error,
             "results_total": self.results_total,

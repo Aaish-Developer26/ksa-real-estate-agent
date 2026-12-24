@@ -71,6 +71,9 @@ class Settings(BaseSettings):
         run_max_districts: Maximum districts accepted by POST /api/v1/runs.
         run_max_listings_per_district: Maximum listings per district accepted
             by POST /api/v1/runs.
+        max_search_queries_per_district: Live sourcing query budget per
+            district (search API calls); sourcing stops earlier once the
+            district has enough usable listings.
     """
 
     # LLM Configuration — keys are optional; the active provider's is validated below.
@@ -107,6 +110,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     run_max_districts: int = 8
     run_max_listings_per_district: int = 50
+    max_search_queries_per_district: int = Field(default=8, ge=1, le=8)
 
     model_config = SettingsConfigDict(
         env_file=".env",

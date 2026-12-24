@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections import Counter
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
 from src.agents.sourcing import agent as sourcing
 from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, canonical_district
 from src.core.state import AgentState, RawListing
@@ -26,61 +24,35 @@ async def test_demo_run_without_districts_uses_analyze_fallback() -> None:
     assert districts == set(ANALYZE_FALLBACK_DISTRICTS)
 
 
-async def test_live_prompt_names_only_selected_districts_and_cap() -> None:
-    loop = AsyncMock(return_value="[]")
-    with patch.object(sourcing, "_run_tool_call_loop", new=loop):
+async def test_live_queries_name_only_selected_districts_by_display_name() -> None:
+    brave = AsyncMock(return_value=[])
+    with patch("src.mcp_servers.search_server.server._brave_search", new=brave):
         await sourcing.sourcing_node(
             AgentState(run_id="r", use_mock_data=False, districts=["Al_Shifa"], max_listings_per_district=4)
         )
-    prompt = loop.call_args.args[0][-1]["content"]
-    assert "Al Shifa" in prompt and "up to 4 listings" in prompt
-    assert "Al_Shifa" not in prompt  # display name, never the internal id
-    assert "Olaya" not in prompt and "KAFD" not in prompt
-    system = loop.call_args.args[0][0]["content"]
-    assert "Al_Malqa" not in system  # no hardcoded district list in the system prompt
+    queries = [call.args[0] for call in brave.await_args_list]
+    assert queries and all('"Al Shifa"' in query for query in queries)
+    assert not any("Al_Shifa" in query or "Olaya" in query or "KAFD" in query for query in queries)
 
 
 async def test_live_results_are_capped_per_district() -> None:
-    items = [
-        {"listing_id": f"L{i}", "source_url": f"https://aqar.sa/listing/{i}", "raw_location": "Olaya"} for i in range(6)
-    ] + [{"listing_id": "X", "source_url": "https://aqar.sa/listing/99", "raw_location": "Somewhere"}]
-    import json
-
-    with patch.object(sourcing, "_run_tool_call_loop", new=AsyncMock(return_value=json.dumps(items))):
+    hits = [
+        {
+            "url": f"https://www.bayut.sa/en/property/details-{1000000 + i}.html",
+            "title": f"Villa in Al Olaya, North Riyadh at 3,000,000 - 1 Photos - {1000000 + i}",
+            "snippet": "300 sqm villa for sale",
+        }
+        for i in range(6)
+    ]
+    with patch("src.mcp_servers.search_server.server._brave_search", new=AsyncMock(return_value=hits)):
         result = await sourcing.sourcing_node(
             AgentState(run_id="r", use_mock_data=False, districts=["Olaya"], max_listings_per_district=2)
         )
     ids = [listing.listing_id for listing in result["raw_listings"]]
-    assert ids == ["L0", "L1", "X"]  # unmapped kept so cleaning drops it as unknown_district
+    assert ids == ["BAYUT-1000000", "BAYUT-1000001"]
 
 
 def test_cap_per_district_with_scope_filters_others() -> None:
     listings = [RawListing(listing_id=str(i), raw_location=loc) for i, loc in enumerate(["Olaya", "KAFD", "Olaya", "Mars"])]
     kept = sourcing.cap_per_district(listings, 1, scope=["Olaya"])
     assert [listing.listing_id for listing in kept] == ["0"]
-
-
-@pytest.mark.parametrize(
-    ("listing_id", "url", "expected"),
-    [
-        ("RYD-0001", "https://aqar.sa/listing/ryd-0001", "RYD-0001"),
-        ("https://sa.aqar.fm/فلل-للبيع/الرياض/6182933", None, "SA-6182933"),
-        (None, "https://www.bayut.sa/en/property/details-8123456.html", "BAYUT-details-8123456"),
-        ("https://aqar.sa/listing/abc", "https://aqar.sa/listing/abc", None),  # no digit → hash
-        (None, None, None),
-    ],
-)
-def test_derive_listing_id(listing_id: str | None, url: str | None, expected: str | None) -> None:
-    derived = sourcing.derive_listing_id(listing_id, url)
-    if expected is None and (listing_id or url):
-        assert derived is not None and derived.startswith("AQAR-") and len(derived) == len("AQAR-") + 10
-    else:
-        assert derived == expected
-    assert derived is None or "://" not in derived
-
-
-def test_parsed_live_listings_get_real_ids() -> None:
-    content = '[{"listing_id": "https://aqar.sa/listing/7788", "source_url": "https://aqar.sa/listing/7788"}]'
-    [listing] = sourcing._parse_raw_listings(content)
-    assert listing.listing_id == "AQAR-7788"
-    assert listing.source_url == "https://aqar.sa/listing/7788"

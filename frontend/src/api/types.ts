@@ -170,33 +170,52 @@ export interface DataFunnel {
   dropped: number;
   dropped_by_reason: Record<DropReason, number>;
 }
-/** One search the sourcing agent made (live runs). */
+/** One search query the sourcing agent sent (live runs). */
 export interface SourcingQuery {
-  tool: string;
+  district: string;
   query: string;
   results: number;
+  /** Results whose URL is a single listing. */
+  single_listings: number;
+  /** Listings kept from this query. */
+  kept: number;
   /** Error message when the search call failed. */
   error: string | null;
 }
 
-export type SourcingOutcome = "ok" | "no_results" | "no_listings_extracted" | "failed";
+/** Yield of one portal across a run's searches. */
+export interface SourcingPortalStats {
+  results: number;
+  single_listings: number;
+  with_price: number;
+  with_area: number;
+  with_both: number;
+  kept: number;
+}
+
+export type SourcingOutcome = "ok" | "no_results" | "no_usable_listings" | "failed";
 
 /** What sourcing did, carried by the sourcing step's event payload (`sourcing`). */
 export interface SourcingReport {
   mode: PipelineMode;
   queries: SourcingQuery[];
-  tool_calls: number;
-  tool_skips: number;
-  answered_without_tools: boolean;
+  query_budget: number;
+  queries_used: number;
+  /** Portal name (bayut, propertyfinder, aqar, wasalt, other) → yield. */
+  portals: Record<string, SourcingPortalStats>;
+  /** Results not kept, by reason (not_single_listing, missing_price, …). */
+  dropped: Record<string, number>;
   search_errors: number;
   first_error: string | null;
   results_total: number;
   items_parsed: number;
   items_kept: number;
+  llm_calls: number;
   outcome: SourcingOutcome;
   /** Plain-language reason when the result is empty or failed. */
   reason: string | null;
 }
+
 export type RunEventStatus = "started" | "completed" | "failed";
 export type PipelineMode = "demo" | "live";
 export interface RunCreateRequest {
