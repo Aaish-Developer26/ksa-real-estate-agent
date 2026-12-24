@@ -37,3 +37,5 @@ test_*.py
 check_result.py
 
 intructions.txt
+
+*.sql
