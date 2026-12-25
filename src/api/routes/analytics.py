@@ -217,7 +217,8 @@ async def get_listings(
         repo: Injected analytics repository.
         district: Optional district filter.
         property_type: Optional property type filter.
-        undervalued_only: Only listings at least 20% below district median.
+        undervalued_only: Only listings at least 20% below district median
+            that are not flagged as price/m² outliers.
         min_discount_pct: Minimum discount vs district median (percent).
         limit: Page size (1–200).
         offset: Rows to skip (0–10000).
@@ -246,6 +247,7 @@ async def get_listings(
             limit=limit,
             offset=offset,
             is_mock=_is_mock(data_mode),
+            exclude_outliers=undervalued_only,
         )
         return ListingsPage(
             total=page["total"],

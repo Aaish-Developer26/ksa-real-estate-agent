@@ -146,3 +146,49 @@ def classify(url: str | None) -> PortalUrl:
     if portal == "other":
         return _classify_other(parsed.hostname or "", path, parsed.query)
     return _classify_known(portal, path)
+
+
+PORTAL_LABELS: dict[Portal, str] = {
+    "bayut": "Bayut",
+    "aqar": "Aqar",
+    "propertyfinder": "Property Finder",
+    "wasalt": "Wasalt",
+    "other": "Other site",
+}
+
+
+def display_listing_id(listing_id: str) -> str:
+    """Short listing id for report text — portal + id, never a full URL.
+
+    Live listings already have ids such as "BAYUT-88100288". Older rows used
+    the URL itself as the id; those are classified to recover the portal id,
+    or shown as "<host> page" when the URL is not a single listing.
+
+    Args:
+        listing_id: The stored listing id.
+
+    Returns:
+        A short id such as "BAYUT-88100288" or "propertyfinder.sa page".
+    """
+    if not listing_id.lower().startswith(("http://", "https://")):
+        return listing_id
+    parsed = classify(listing_id)
+    if parsed.listing_id:
+        return parsed.listing_id
+    host = (urlparse(listing_id).hostname or "unknown site").removeprefix("www.")
+    return f"{host} page"
+
+
+def portal_label(portal: str) -> str:
+    """Display name of a portal ("propertyfinder" → "Property Finder").
+
+    Args:
+        portal: Portal key as stored on a listing.
+
+    Returns:
+        The label, or the key itself for an unknown portal.
+    """
+    for key, label in PORTAL_LABELS.items():
+        if key == portal:
+            return label
+    return portal

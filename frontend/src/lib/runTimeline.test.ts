@@ -46,6 +46,14 @@ describe("buildRunProgress", () => {
     expect(stepElapsedMs(cleaning ?? progress.steps[0]!, T0 + 8000)).toBe(2000);
   });
 
+  it("prefers the worker's measured step duration when the finish event carries one", () => {
+    const events = [
+      event(2, "sourcing_agent", "started"),
+      event(5, "sourcing_agent", "completed", { raw: 9, duration_seconds: 2.4567 }),
+    ];
+    expect(buildRunProgress(events).steps[0]).toMatchObject({ status: "done", durationMs: 2457 });
+  });
+
   it("handles events delivered out of order", () => {
     const events = [event(3, "sourcing_agent", "completed", { raw: 4 }), event(1, "run", "started"), event(2, "sourcing_agent", "started")];
     expect(statusOf(events)[0]).toBe("sourcing:done");

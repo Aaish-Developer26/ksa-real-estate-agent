@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
+from src.agents.sourcing.portals import display_listing_id, portal_label
 from src.core.state import AgentState, CleanedListing
 
 RULE = "═══════════════════════════════════════════════════"
@@ -12,6 +14,8 @@ DROP_REASON_LABELS: dict[str, str] = {
     "non_listing_url": "non-listing URL",
     "missing_price": "missing price",
     "missing_area": "missing area",
+    "implausible_area": "implausible area",
+    "implausible_price_per_sqm": "implausible price/m²",
     "unknown_district": "unknown district",
     "out_of_scope": "outside selected districts",
     "failed_validation": "failed validation",
@@ -59,7 +63,50 @@ def funnel_line(funnel: dict[str, Any]) -> str:
     ]
     dropped = funnel.get("dropped", 0)
     detail = f" (dropped {dropped}: {', '.join(reasons)})" if reasons else f" (dropped {dropped})"
-    return f"Found {funnel.get('found', 0)} → valid {funnel.get('valid', 0)}{detail}"
+    flagged = funnel.get("flagged_outliers", 0)
+    suspects = f"; {flagged} flagged as price outliers (kept)" if flagged else ""
+    return f"Found {funnel.get('found', 0)} → valid {funnel.get('valid', 0)}{detail}{suspects}"
+
+
+def source_label(listing: CleanedListing) -> str:
+    """Where a listing's figures came from, e.g. "Bayut snippet (price: title, area: snippet)".
+
+    Args:
+        listing: A cleaned listing.
+
+    Returns:
+        The provenance label ("demo dataset" for mock data).
+    """
+    if listing.portal is None:
+        return "demo dataset"
+    return f"{portal_label(listing.portal)} search result (price: {listing.price_source or '?'}, area: {listing.area_source or '?'})"
+
+
+def data_source_lines(state: AgentState) -> list[str]:
+    """DATA SOURCE section: portals used and where the figures came from.
+
+    Args:
+        state: State after cleaning.
+
+    Returns:
+        Report lines.
+    """
+    live = [listing for listing in state.cleaned_listings if listing.portal is not None]
+    if not live:
+        return ["  Demo dataset (mock listings) — not live market data."]
+    portals = Counter(portal_label(item.portal or '') for item in live)
+    prices: Counter[str] = Counter(str(item.price_source or "unknown") for item in live)
+    areas: Counter[str] = Counter(str(item.area_source or "unknown") for item in live)
+
+    def _fmt(counter: Counter[str]) -> str:
+        return ", ".join(f"{name} {count}" for name, count in counter.most_common())
+
+    return [
+        f"  Portals: {_fmt(portals)}",
+        f"  Price taken from: {_fmt(prices)} · area taken from: {_fmt(areas)}",
+        "  Note: figures come from public search-result snippets (title/snippet text); listing",
+        "  pages were not opened, so values may be out of date — verify on the source page.",
+    ]
 
 
 def opportunity_lines(listing_ids: list[str], cleaned: list[CleanedListing]) -> list[str]:
@@ -79,14 +126,31 @@ def opportunity_lines(listing_ids: list[str], cleaned: list[CleanedListing]) -> 
     for listing_id in listing_ids:
         listing = by_id.get(listing_id)
         if listing is None:
-            lines.append(f"  {listing_id}")
+            lines.append(f"  {display_listing_id(listing_id)}")
             continue
         lines.append(
-            f"  {listing.listing_id} — {_district_label(listing.district)} · "
-            f"{listing.property_type} · {listing.price_per_sqm:,.0f} SAR/m²"
+            f"  {display_listing_id(listing.listing_id)} — {_district_label(listing.district)} · "
+            f"{listing.property_type} · {listing.price_per_sqm:,.0f} SAR/m² · {source_label(listing)}"
         )
         if listing.source_url:
             lines.append(f"    Source: {listing.source_url}")
+    return lines
+
+
+def benchmark_lines(state: AgentState) -> list[str]:
+    """Benchmark rows; districts without a usable benchmark are never named.
+
+    Args:
+        state: State after the analyst.
+
+    Returns:
+        One line per district with a positive benchmark, plus a count of
+        the selected districts that had too few listings.
+    """
+    usable, insufficient = split_benchmarks(state.district_benchmarks, state.districts)
+    lines = [f"  {_district_label(d)}: {v:,.0f}" for d, v in usable.items()] or ["  None"]
+    if insufficient:
+        lines.append(f"  ({len(insufficient)} selected district(s) had too few listings for a benchmark.)")
     return lines
 
 
@@ -99,13 +163,6 @@ def build_investment_report(state: AgentState) -> str:
     Returns:
         The report text.
     """
-    usable, insufficient = split_benchmarks(state.district_benchmarks, state.districts)
-    benchmark_lines = [f"  {_district_label(d)}: {v:,.0f}" for d, v in usable.items()] or ["  None"]
-    insufficient_block = (
-        ["", "INSUFFICIENT DATA", "─────────────────", *(f"  {_district_label(d)}" for d in insufficient)]
-        if insufficient
-        else []
-    )
     funnel = funnel_line(state.data_funnel)
     lines = [
         RULE,
@@ -120,8 +177,7 @@ def build_investment_report(state: AgentState) -> str:
         "",
         "DISTRICT BENCHMARKS (SAR/m²)",
         "─────────────────────────────",
-        *benchmark_lines,
-        *insufficient_block,
+        *benchmark_lines(state),
         "",
         "INVESTMENT OPPORTUNITIES",
         "────────────────────────",
@@ -132,6 +188,10 @@ def build_investment_report(state: AgentState) -> str:
         "COMPLIANCE SUMMARY",
         "──────────────────",
         state.compliance_report,
+        "",
+        "DATA SOURCE",
+        "───────────",
+        *data_source_lines(state),
         "",
         f"TOTAL LISTINGS PROCESSED: {len(state.cleaned_listings)}",
         *([f"DATA FUNNEL: {funnel}"] if funnel else []),

@@ -18,6 +18,9 @@ from src.tools.quant_tools import compute_district_statistics
 
 logger = get_logger(__name__)
 
+# Same rule as the analyst prompt: fewer listings → no benchmark.
+MIN_BENCHMARK_LISTINGS = 5
+
 
 def _strip_code_fences(content: str) -> str:
     """Remove surrounding Markdown code fences from an LLM response.
@@ -107,7 +110,7 @@ async def _execute_db_tool(
     try:
         if name == "get_price_benchmarks":
             districts = args.get("districts", [])
-            result: Any = await repository.get_price_benchmarks(districts)
+            result: Any = await repository.get_price_benchmarks(districts, state.use_mock_data)
             if not result:
                 result = _fallback_benchmarks(state.cleaned_listings, districts)
         elif name == "get_listings_by_district":
@@ -209,8 +212,8 @@ def _compute_benchmarks_from_state(
         district_analysis, undervalued_listing_ids, overvalued_listing_ids,
         analysis_summary, and top_opportunity.
     """
-    from collections import defaultdict
     import statistics
+    from collections import defaultdict
 
     by_district: dict[str, list[CleanedListing]] = defaultdict(list)
     for listing in cleaned_listings:
@@ -224,11 +227,15 @@ def _compute_benchmarks_from_state(
     for district, listings in by_district.items():
         prices = [listing.price_per_sqm for listing in listings]
         avg_price = statistics.mean(prices)
+        sufficient = len(listings) >= MIN_BENCHMARK_LISTINGS
         district_analysis[district] = {
             "avg_price_per_sqm": avg_price,
             "listing_count": len(listings),
+            "data_quality": "sufficient" if sufficient else "insufficient_data",
         }
         for listing in listings:
+            if listing.is_price_outlier or not sufficient:
+                continue
             deviation = (listing.price_per_sqm - avg_price) / avg_price
             if deviation <= -0.20:
                 undervalued_ids.append(listing.listing_id)
@@ -253,19 +260,41 @@ def _compute_benchmarks_from_state(
 def _validate_listing_ids(
     candidate_ids: list[str], cleaned_listings: list[CleanedListing]
 ) -> list[str]:
-    """Filter candidate listing IDs to those that actually exist.
+    """Filter candidate listing IDs to real listings that may be opportunities.
 
-    Defends against LLM hallucination of listing IDs.
+    Defends against LLM hallucination of listing IDs, and never counts a
+    flagged price/m² outlier as an undervalued opportunity (the Risk agent
+    lists those as "suspect — verify").
 
     Args:
         candidate_ids: Listing IDs returned by the LLM.
         cleaned_listings: Actual cleaned listings in pipeline state.
 
     Returns:
-        The subset of candidate_ids that match a real listing_id.
+        The subset of candidate_ids that match a real, unflagged listing.
     """
-    actual_ids = {listing.listing_id for listing in cleaned_listings}
-    return [listing_id for listing_id in candidate_ids if listing_id in actual_ids]
+    eligible = {listing.listing_id for listing in cleaned_listings if not listing.is_price_outlier}
+    return [listing_id for listing_id in candidate_ids if listing_id in eligible]
+
+
+def usable_benchmarks(district_analysis: dict[str, Any]) -> dict[str, float]:
+    """District benchmarks that may be reported: positive, sufficient data.
+
+    Args:
+        district_analysis: The analyst's per-district output.
+
+    Returns:
+        District → avg price/m², without districts marked
+        ``insufficient_data`` or with a missing / zero / negative value.
+    """
+    benchmarks: dict[str, float] = {}
+    for district, values in district_analysis.items():
+        if not isinstance(values, dict) or values.get("data_quality") == "insufficient_data":
+            continue
+        value = values.get("avg_price_per_sqm")
+        if isinstance(value, (int, float)) and value > 0:
+            benchmarks[district] = float(value)
+    return benchmarks
 
 
 async def analyst_node(state: AgentState) -> dict[str, Any]:
@@ -330,12 +359,7 @@ async def analyst_node(state: AgentState) -> dict[str, Any]:
             "errors": [{"phase": "analysis", "error": str(exc), "run_id": state.run_id}],
         }
 
-    district_analysis = analysis_result.get("district_analysis", {})
-    district_benchmarks = {
-        district: values["avg_price_per_sqm"]
-        for district, values in district_analysis.items()
-        if "avg_price_per_sqm" in values
-    }
+    district_benchmarks = usable_benchmarks(analysis_result.get("district_analysis", {}))
     candidate_undervalued_ids = analysis_result.get("undervalued_listing_ids", [])
     validated_undervalued_ids = _validate_listing_ids(
         candidate_undervalued_ids, state.cleaned_listings

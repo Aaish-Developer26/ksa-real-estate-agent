@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import type { ListingDetail } from "../../api/types";
 import { formatDate, formatDateTime, formatInteger, formatSar, humanize } from "../../lib/format";
-import { DiscountBadge, FlagBadges, SeverityBadge } from "./ListingBadges";
+import { DiscountBadge, FlagBadges, OutlierBadge, SeverityBadge } from "./ListingBadges";
 import { SourceLink } from "./SourceLink";
 
 function Detail({ label, children }: { label: string; children: ReactNode }) {
@@ -46,6 +46,7 @@ export function ListingDetails({ listing }: { listing: ListingDetail }) {
         {listing.title_en !== null && <p className="text-base">{listing.title_en}</p>}
         <div className="flex flex-wrap items-center gap-2">
           <DiscountBadge discountPct={listing.discount_vs_district_median_pct} />
+          <OutlierBadge listing={listing} />
           <FlagBadges listing={listing} />
         </div>
       </div>
@@ -60,7 +61,13 @@ export function ListingDetails({ listing }: { listing: ListingDetail }) {
           <Detail label="Price / m²">{formatSar(listing.price_per_sqm)}</Detail>
           <Detail label="District median / m²">{formatSar(listing.district_median_price_per_sqm)}</Detail>
           <Detail label="Undervalued">{listing.is_undervalued ? "Yes" : "No"}</Detail>
+          <Detail label="Price check">{listing.is_price_outlier ? "Suspect — verify" : "Within district range"}</Detail>
         </dl>
+        {listing.is_price_outlier && listing.outlier_reason !== null && (
+          <p role="note" className="mt-2 rounded-lg border border-warn/40 bg-surface-2 p-3 text-sm text-muted">
+            Outlier: {listing.outlier_reason}. Not counted as an undervalued opportunity.
+          </p>
+        )}
       </section>
 
       <section aria-labelledby="listing-identity">

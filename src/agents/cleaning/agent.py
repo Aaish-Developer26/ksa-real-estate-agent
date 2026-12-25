@@ -25,10 +25,11 @@ from src.agents.cleaning.normalizer import (
     parse_area_sqm,
     parse_price_sar,
 )
+from src.agents.cleaning.outliers import mark_price_outliers
 from src.agents.cleaning.prompts import build_cleaning_prompt
-from src.agents.cleaning.triage import build_funnel, precheck, scope_check
+from src.agents.cleaning.triage import SanityLimits, build_funnel, precheck, scope_check
 from src.core import llm
-from src.core.config import get_settings
+from src.core.config import Settings, get_settings
 from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, canonical_district
 from src.core.logging_setup import get_logger
 from src.core.state import AgentState, CleanedListing, RawListing
@@ -103,6 +104,9 @@ def _deterministic_pass(raw_listings: list[RawListing]) -> list[dict[str, Any]]:
                 ),
                 "rera_number": rera,
                 "is_waqf": listing_dict.get("is_waqf", False),
+                "portal": listing_dict.get("portal"),
+                "price_source": listing_dict.get("price_source"),
+                "area_source": listing_dict.get("area_source"),
             }
         )
     return results
@@ -206,6 +210,9 @@ def _merge_entry(
         "is_waqf": entry["is_waqf"],
         "is_foreign_ownership_restricted": district not in _FOREIGN_OWNERSHIP_APPROVED_ZONES,
         "normalized_at": normalized_at,
+        "portal": entry.get("portal"),
+        "price_source": entry.get("price_source"),
+        "area_source": entry.get("area_source"),
     }
 
 
@@ -246,13 +253,56 @@ def _finalize(
     return cleaned
 
 
+def sanity_limits(settings: Settings) -> SanityLimits:
+    """Plausibility ranges from settings.
+
+    Args:
+        settings: Application settings.
+
+    Returns:
+        The configured ``SanityLimits``.
+    """
+    return SanityLimits(
+        min_area_sqm=settings.min_area_sqm,
+        max_area_sqm=settings.max_area_sqm,
+        min_price_per_sqm=settings.min_price_per_sqm,
+        max_price_per_sqm=settings.max_price_per_sqm,
+    )
+
+
+def _triage(
+    raw_listings: list[RawListing], limits: SanityLimits
+) -> tuple[list[dict[str, Any]], list[RawListing], Counter[str]]:
+    """Deterministic pass plus the checks that need no LLM.
+
+    Args:
+        raw_listings: Sourced listings.
+        limits: Plausibility ranges.
+
+    Returns:
+        (surviving entries, their raw listings, drops counted by reason).
+    """
+    drops: Counter[str] = Counter()
+    survivors: list[dict[str, Any]] = []
+    survivor_raws: list[RawListing] = []
+    for raw, entry in zip(raw_listings, _deterministic_pass(raw_listings)):
+        reason = precheck(entry, limits)
+        if reason is None:
+            survivors.append(entry)
+            survivor_raws.append(raw)
+        else:
+            drops[reason] += 1
+    return survivors, survivor_raws, drops
+
+
 async def cleaning_node(state: AgentState) -> dict[str, Any]:
     """Execute the Cleaning Agent node.
 
-    Deterministic normalization and pre-LLM triage (URL, price, area),
-    LLM semantic enrichment for the survivors only, then district /
-    scope resolution and schema validation. Every drop is counted by
-    reason in ``data_funnel``.
+    Deterministic normalization and pre-LLM triage (URL, price, area,
+    plausibility), LLM semantic enrichment for the survivors only, then
+    district / scope resolution, schema validation and price/m² outlier
+    flags. Every drop is counted by reason in ``data_funnel``; outliers
+    are kept and counted as ``flagged_outliers``.
 
     Args:
         state: Current AgentState with raw_listings populated.
@@ -270,24 +320,21 @@ async def cleaning_node(state: AgentState) -> dict[str, Any]:
             "data_funnel": build_funnel(0, 0, Counter()),
         }
 
+    settings = get_settings()
     scope = state.districts or ANALYZE_FALLBACK_DISTRICTS
-    drops: Counter[str] = Counter()
-    survivors: list[dict[str, Any]] = []
-    survivor_raws: list[RawListing] = []
-    for raw, entry in zip(state.raw_listings, _deterministic_pass(state.raw_listings)):
-        reason = precheck(entry)
-        if reason is None:
-            survivors.append(entry)
-            survivor_raws.append(raw)
-        else:
-            drops[reason] += 1
+    survivors, survivor_raws, drops = _triage(state.raw_listings, sanity_limits(settings))
 
     # No survivors → no LLM call, no credits spent.
     semantic_lookup = (
-        await _semantic_pass(survivor_raws, get_settings().litellm_model) if survivors else {}
+        await _semantic_pass(survivor_raws, settings.litellm_model) if survivors else {}
     )
-    cleaned_listings = _finalize(survivors, semantic_lookup, scope, drops)
-    funnel = build_funnel(found, len(cleaned_listings), drops)
+    cleaned_listings = mark_price_outliers(
+        _finalize(survivors, semantic_lookup, scope, drops),
+        settings.outlier_min_district_listings,
+        settings.outlier_robust_z,
+    )
+    flagged = sum(listing.is_price_outlier for listing in cleaned_listings)
+    funnel = build_funnel(found, len(cleaned_listings), drops, flagged)
 
     logger.info("Cleaning complete", extra={"run_id": state.run_id, "funnel": funnel})
     return {

@@ -47,6 +47,11 @@ export function listingFlagBadges(
   return badges;
 }
 
+/** Shown for a price/m² outlier: an apparent discount that must be verified, not an opportunity. */
+export function outlierBadge(listing: Pick<AnalyticsListing, "is_price_outlier">): BadgeSpec | null {
+  return listing.is_price_outlier ? { label: "Suspect — verify", tone: "warn" } : null;
+}
+
 /** 23.4 → "-23%" (below median); -5 → "+5%" (above median). */
 export function discountBadge(discountPct: number): BadgeSpec {
   const rounded = Math.round(discountPct);

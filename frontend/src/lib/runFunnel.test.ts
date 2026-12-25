@@ -17,6 +17,21 @@ describe("parseFunnel", () => {
     expect(funnel?.dropped_by_reason.missing_area).toBe(12);
   });
 
+  it("reads the 6E.3c drop reasons and flagged outliers (0 for older funnels)", () => {
+    const funnel = parseFunnel({
+      found: 9, valid: 7, dropped: 2, flagged_outliers: 1,
+      dropped_by_reason: { implausible_area: 1, implausible_price_per_sqm: 1 },
+    });
+    expect(funnel?.flagged_outliers).toBe(1);
+    expect(funnelReasons(funnel!).map((entry) => entry.label)).toEqual(["Implausible area", "Implausible price / m²"]);
+    expect(parseFunnel(RAW)?.flagged_outliers).toBe(0);
+  });
+
+  it("explains a run lost to implausible prices", () => {
+    const funnel = parseFunnel({ found: 3, valid: 0, dropped: 3, dropped_by_reason: { implausible_price_per_sqm: 3 } });
+    expect(noDataHint(funnel)).toMatch(/rent read as a sale price/);
+  });
+
   it.each([null, undefined, "x", { found: "1" }, { found: 1, valid: 1, dropped: 0 }])("rejects %s", (value) => {
     expect(parseFunnel(value)).toBeNull();
   });

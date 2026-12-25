@@ -45,8 +45,10 @@ async def test_every_drop_reason_is_counted() -> None:
         "found": 8, "valid": 2, "dropped": 6,
         "dropped_by_reason": {
             "non_listing_url": 1, "missing_price": 1, "missing_area": 1,
+            "implausible_area": 0, "implausible_price_per_sqm": 0,
             "unknown_district": 1, "out_of_scope": 1, "failed_validation": 1,
         },
+        "flagged_outliers": 0,
     }
 
 

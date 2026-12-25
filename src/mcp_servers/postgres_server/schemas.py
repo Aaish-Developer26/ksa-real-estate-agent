@@ -152,6 +152,14 @@ ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS area_source TEXT;
 ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS area_issue TEXT;
 """
 
+# Phase 6E.3c: price/m² outlier flag (kept, never an "undervalued" pick) and
+# per-step durations of a run (node → seconds).
+ADD_OUTLIER_AND_STEP_DURATIONS: str = """
+ALTER TABLE cleaned_listings ADD COLUMN IF NOT EXISTS is_price_outlier BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE cleaned_listings ADD COLUMN IF NOT EXISTS outlier_reason TEXT;
+ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS step_durations JSONB;
+"""
+
 CREATE_ANALYSIS_RUNS_CREATED_INDEX: str = (
     "CREATE INDEX IF NOT EXISTS idx_analysis_runs_created_at "
     "ON analysis_runs(created_at DESC);"
@@ -172,4 +180,5 @@ ALL_SCHEMAS: list[str] = [
     ADD_DATA_MODE_COLUMNS,
     ADD_RUN_DATA_FUNNEL,
     ADD_RAW_LISTING_PROVENANCE,
+    ADD_OUTLIER_AND_STEP_DURATIONS,
 ]

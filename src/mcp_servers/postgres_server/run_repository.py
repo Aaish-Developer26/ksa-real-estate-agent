@@ -15,6 +15,7 @@ TERMINAL_RUN_STATUSES: frozenset[str] = frozenset({"completed", "completed_no_da
 
 _RUN_COLUMNS: str = """
     run_id, status, use_mock_data, created_at, started_at, completed_at, total_listings, params,
+    step_durations,
     EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, created_at))) AS duration_seconds
 """
 
@@ -33,7 +34,7 @@ SET status = 'running', started_at = NOW(), completed_at = NULL, use_mock_data =
 _FINISH_SQL: str = """
 UPDATE analysis_runs
 SET status = $2, summary = $3, report = $4, total_listings = $5, data_funnel = $6::jsonb,
-    completed_at = NOW()
+    step_durations = $7::jsonb, completed_at = NOW()
 WHERE run_id = $1
 """
 
@@ -97,6 +98,7 @@ def _run_row_to_dict(row: Any) -> dict[str, Any]:
         "duration_seconds": None if duration is None else round(float(duration), 2),
         "total_listings": int(row["total_listings"] or 0),
         "params": _decode_json(row["params"]),
+        "step_durations": _decode_json(row.get("step_durations")) or None,
     }
 
 
@@ -168,6 +170,7 @@ class RunRepository(_Repository):
         report: str,
         total_listings: int,
         data_funnel: dict[str, Any] | None = None,
+        step_durations: dict[str, float] | None = None,
     ) -> None:
         """Record the terminal status and full report of a run.
 
@@ -177,6 +180,7 @@ class RunRepository(_Repository):
             report: Full investment report (or failure description).
             total_listings: Cleaned listings processed.
             data_funnel: found → valid → dropped-by-reason counts, if recorded.
+            step_durations: Seconds spent per graph node, if recorded.
 
         Raises:
             DataLayerError: If the update fails.
@@ -185,6 +189,7 @@ class RunRepository(_Repository):
             "finish_run", "execute", _FINISH_SQL,
             run_id, status, report[:500], report, total_listings,
             json.dumps(data_funnel) if data_funnel else None,
+            json.dumps(step_durations) if step_durations else None,
         )
         logger.info("Run finished", extra={"run_id": run_id, "status": status})
 

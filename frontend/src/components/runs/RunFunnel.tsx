@@ -25,6 +25,12 @@ export function RunFunnel({ funnel }: { funnel: DataFunnel }) {
         <Stage label="Valid" value={funnel.valid} tone={funnel.valid > 0 ? "text-primary-light" : "text-warn"} />
         <span aria-hidden="true" className="pb-1 text-muted">·</span>
         <Stage label="Dropped" value={funnel.dropped} tone={funnel.dropped > 0 ? "text-warn" : "text-muted"} />
+        {funnel.flagged_outliers > 0 && (
+          <>
+            <span aria-hidden="true" className="pb-1 text-muted">·</span>
+            <Stage label="Suspect (kept)" value={funnel.flagged_outliers} tone="text-warn" />
+          </>
+        )}
       </dl>
       {reasons.length > 0 && (
         <ul aria-label="Dropped by reason" className="mt-4 flex flex-col gap-1.5 text-sm">

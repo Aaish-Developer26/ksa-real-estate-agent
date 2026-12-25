@@ -29,7 +29,7 @@ class ProviderKey(NamedTuple):
     env_var: str
 
 
-# LiteLLM provider prefix (``openai/gpt-4o-mini``) → key it needs.
+# LiteLLM provider prefix (``openai/gpt-6-luna``) → key it needs.
 PROVIDER_KEYS: dict[str, ProviderKey] = {
     "openai": ProviderKey("openai_api_key", "OPENAI_API_KEY"),
     "groq": ProviderKey("groq_api_key", "GROQ_API_KEY"),
@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     errors never echo input values (``hide_input_in_errors``).
 
     Attributes:
-        litellm_model: Active LiteLLM model, e.g. ``openai/gpt-4o-mini``.
+        litellm_model: Active LiteLLM model (default ``openai/gpt-6-luna``).
         llm_reasoning_effort: ``reasoning_effort`` sent to OpenAI reasoning
             models (gpt-5.x, gpt-6.x, o-series) only; ``"none"`` disables
             reasoning so function tools work in Chat Completions.
@@ -74,10 +74,21 @@ class Settings(BaseSettings):
         max_search_queries_per_district: Live sourcing query budget per
             district (search API calls); sourcing stops earlier once the
             district has enough usable listings.
+        min_area_sqm: Smallest plausible listing area (m²); smaller areas
+            are dropped as ``implausible_area``.
+        max_area_sqm: Largest plausible listing area (m²).
+        min_price_per_sqm: Lowest plausible price per m² (SAR); lower values
+            (e.g. a yearly rent read as a sale price) are dropped as
+            ``implausible_price_per_sqm``.
+        max_price_per_sqm: Highest plausible price per m² (SAR).
+        outlier_min_district_listings: Valid listings a district needs in a
+            run before its price/m² outliers are flagged.
+        outlier_robust_z: Robust z-score (median/MAD) above which a listing's
+            price/m² is flagged as an outlier (flagged, not dropped).
     """
 
     # LLM Configuration — keys are optional; the active provider's is validated below.
-    litellm_model: str = "openai/gpt-4o-mini"
+    litellm_model: str = "openai/gpt-6-luna"
     llm_reasoning_effort: str = "none"
     openai_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
@@ -111,6 +122,15 @@ class Settings(BaseSettings):
     run_max_districts: int = 8
     run_max_listings_per_district: int = 50
     max_search_queries_per_district: int = Field(default=8, ge=1, le=8)
+
+    # Data sanity (cleaning). Defaults come from Riyadh data: valid listings
+    # span 81-883 m² and ~2,600-31,000 SAR/m² (demo up to 41,300).
+    min_area_sqm: float = Field(default=20.0, gt=0)
+    max_area_sqm: float = Field(default=50_000.0, gt=0)
+    min_price_per_sqm: float = Field(default=500.0, gt=0)
+    max_price_per_sqm: float = Field(default=60_000.0, gt=0)
+    outlier_min_district_listings: int = Field(default=5, ge=3)
+    outlier_robust_z: float = Field(default=3.5, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -159,6 +179,22 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @model_validator(mode="after")
+    def _check_sanity_ranges(self) -> Settings:
+        """Each plausibility range must have min < max.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: Naming the inconsistent setting pair.
+        """
+        if self.min_area_sqm >= self.max_area_sqm:
+            raise ValueError("MIN_AREA_SQM must be smaller than MAX_AREA_SQM")
+        if self.min_price_per_sqm >= self.max_price_per_sqm:
+            raise ValueError("MIN_PRICE_PER_SQM must be smaller than MAX_PRICE_PER_SQM")
+        return self
 
     @model_validator(mode="after")
     def _require_active_provider_key(self) -> Settings:

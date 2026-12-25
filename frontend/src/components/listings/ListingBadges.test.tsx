@@ -3,8 +3,9 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { ComplianceFlagSummary, Severity } from "../../api/types";
-import { discountBadge, highestRisk, listingFlagBadges, riskBadge, severityBadge } from "../../lib/listingBadges";
-import { DiscountBadge, FlagBadges, RiskBadge } from "./ListingBadges";
+import type { AnalyticsListing } from "../../api/types";
+import { discountBadge, highestRisk, listingFlagBadges, outlierBadge, riskBadge, severityBadge } from "../../lib/listingBadges";
+import { DiscountBadge, FlagBadges, OutlierBadge, RiskBadge } from "./ListingBadges";
 
 function flag(severity: Severity): ComplianceFlagSummary {
   return { flag_type: "test", severity, description: null };
@@ -84,10 +85,33 @@ describe("severity and regulatory flag badges", () => {
           listing_id: "RYD-1", run_id: null, title_en: null, source_url: null, price_sar: null, area_sqm: null,
           price_per_sqm: 5000, district: "Olaya", property_type: "villa", rera_number: null, is_waqf: true,
           is_foreign_ownership_restricted: false, district_median_price_per_sqm: 7000,
-          discount_vs_district_median_pct: 28.6, is_undervalued: true, normalized_at: null, compliance_flags: [],
+          discount_vs_district_median_pct: 28.6, is_undervalued: true, is_price_outlier: false, outlier_reason: null,
+          normalized_at: null, compliance_flags: [],
         }}
       />,
     );
     expect(screen.getByText("Waqf").className).toContain("text-warn");
+  });
+});
+
+describe("outlier badge", () => {
+  const base: AnalyticsListing = {
+    listing_id: "BAYUT-88122933", run_id: null, title_en: null, source_url: null, price_sar: 6_200_000, area_sqm: 200,
+    price_per_sqm: 31_000, district: "Al_Malqa", property_type: "villa", rera_number: null, is_waqf: false,
+    is_foreign_ownership_restricted: true, district_median_price_per_sqm: 12_000, discount_vs_district_median_pct: -158,
+    is_undervalued: false, is_price_outlier: true, outlier_reason: "price/m² 31,000 SAR is far above the median",
+    normalized_at: null, compliance_flags: [],
+  };
+
+  it("maps flagged listings to a warn badge and others to nothing", () => {
+    expect(outlierBadge(base)).toEqual({ label: "Suspect — verify", tone: "warn" });
+    expect(outlierBadge({ is_price_outlier: false })).toBeNull();
+  });
+
+  it("renders the reason as a tooltip, and nothing when not flagged", () => {
+    const { container, rerender } = render(<OutlierBadge listing={base} />);
+    expect(screen.getByText("Suspect — verify").closest("span[title]")?.getAttribute("title")).toMatch(/31,000/);
+    rerender(<OutlierBadge listing={{ ...base, is_price_outlier: false }} />);
+    expect(container.textContent).toBe("");
   });
 });

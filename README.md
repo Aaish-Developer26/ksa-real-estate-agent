@@ -915,6 +915,33 @@ Live runs use **public search-result snippets only**, via the Brave Search API.
   incomplete; expect roughly half of the single-listing results to carry both
   a price and an area. Respect each portal's terms of use.
 
+### Data sanity and risk calibration (Phase 6E.3c)
+
+- **Hard plausibility rules** (cleaning, deterministic, before any LLM call):
+  listings outside `MIN_AREA_SQM`–`MAX_AREA_SQM` (default 20–50,000 m²) or
+  `MIN_PRICE_PER_SQM`–`MAX_PRICE_PER_SQM` (default 500–60,000 SAR/m²) are
+  dropped as `implausible_area` / `implausible_price_per_sqm` (bounds
+  inclusive). Defaults come from the real data: valid listings span
+  ~80–900 m² and ~2,600–31,000 SAR/m²; a yearly rent read as a sale price
+  (e.g. SAR 33/m²) falls far below the floor.
+- **Outlier flag, not a drop**: when a district has at least
+  `OUTLIER_MIN_DISTRICT_LISTINGS` (default 5) valid listings in a run, each
+  listing's price/m² is compared with the district median using a robust
+  z-score (median/MAD; `OUTLIER_ROBUST_Z`, default 3.5). Flagged listings are
+  never counted as undervalued opportunities; the Risk agent lists them as
+  "suspect — verify" with the reason, and the Explorer shows a badge.
+- **Risk calibration**: a missing RERA number in a snippet is
+  `rera_unverified` (low), raised to high only with a real signal (price
+  outlier, duplicate listing). Foreign-ownership restriction that applies to
+  every listing of a run becomes a market-level note in the report instead of
+  a per-listing flag.
+- **Reports** use short listing ids (`BAYUT-88100288`) with the URL on its own
+  line, never print districts without a usable benchmark, and state the data
+  source (portal, price/area from title or snippet).
+- **Legacy cleanup**: `poetry run python -m scripts.mark_legacy_live_rows`
+  lists live rows from before portal-based sourcing (dry run); `--apply` marks
+  them demo (`is_mock = true`), never deletes, and refuses `APP_ENV=production`.
+
 ---
 
 ## 📊 Evaluation Suite
@@ -965,6 +992,7 @@ risk_faithfulness:      0.87  [PASS ≥0.75]
 | Phase 6E.2 | Runs honour districts/cap; canonical districts; data funnel; `completed_no_data` | ✅ |
 | Phase 6E.3a | Worker logs visible; sourcing report per run; fail-loud sourcing; display-name queries | ✅ |
 | Phase 6E.3b | Real single listings from search snippets: portal URL classifier, deterministic price/area extraction, over-fetch with query budget, 0 LLM calls in sourcing | ✅ |
+| Phase 6E.3c | Data sanity: plausibility drops, robust outlier flags, calibrated risk, report fixes, per-step durations | ✅ |
 | Phase 7 | Next.js dashboard upgrade, advanced analytics | 📋 |
 | Phase 8 | Live data integration (Aqar.sa, Bayut.sa) | 📋 |
 

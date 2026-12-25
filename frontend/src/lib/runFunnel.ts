@@ -4,6 +4,8 @@ export const DROP_REASON_LABELS: Record<DropReason, string> = {
   non_listing_url: "Not a listing page",
   missing_price: "Missing price",
   missing_area: "Missing area",
+  implausible_area: "Implausible area",
+  implausible_price_per_sqm: "Implausible price / m²",
   unknown_district: "Unknown district",
   out_of_scope: "Outside selected districts",
   failed_validation: "Failed validation",
@@ -15,6 +17,9 @@ const HINTS: Record<DropReason, string> = {
   non_listing_url: "Search results pointed at portal or news pages instead of listings — try a Demo run or other districts.",
   missing_price: "Most sourced listings had no price. Try other districts or a higher listing cap.",
   missing_area: "Most sourced listings had no area (m²), so price per m² can't be computed. Try other districts or a higher cap.",
+  implausible_area: "Listed areas were outside the plausible range (too small or too large) — likely parsing errors.",
+  implausible_price_per_sqm:
+    "Prices per m² were outside the plausible range — often a rent read as a sale price. Try other districts.",
   unknown_district: "Listing locations didn't match any known Riyadh district.",
   out_of_scope: "Listings were found, but outside the districts you selected. Add those districts or pick others.",
   failed_validation: "Listings were found but failed schema validation.",
@@ -39,7 +44,8 @@ export function parseFunnel(value: unknown): DataFunnel | null {
   const droppedByReason = Object.fromEntries(
     DROP_REASONS.map((reason) => [reason, typeof reasons[reason] === "number" ? reasons[reason] : 0]),
   ) as Record<DropReason, number>;
-  return { found, valid, dropped, dropped_by_reason: droppedByReason };
+  const flagged = typeof value.flagged_outliers === "number" ? value.flagged_outliers : 0;
+  return { found, valid, dropped, dropped_by_reason: droppedByReason, flagged_outliers: flagged };
 }
 
 /** Non-zero drop reasons, biggest first. */

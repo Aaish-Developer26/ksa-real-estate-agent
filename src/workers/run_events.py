@@ -7,6 +7,7 @@ every failure is logged with its traceback and swallowed.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -91,6 +92,32 @@ class RunEventEmitter:
         """
         self.run_id = run_id
         self._repository = repository or RunEventRepository()
+        self.step_durations: dict[str, float] = {}
+        self._started: dict[str, float] = {}
+
+    def start_step(self, node: str) -> None:
+        """Remember when a node started (monotonic clock).
+
+        Args:
+            node: Graph node name.
+        """
+        self._started[node] = time.monotonic()
+
+    def finish_step(self, node: str) -> float | None:
+        """Record a node's duration in ``step_durations``.
+
+        Args:
+            node: Graph node name.
+
+        Returns:
+            The duration in seconds, or None if the start was not seen.
+        """
+        started = self._started.pop(node, None)
+        if started is None:
+            return None
+        duration = round(time.monotonic() - started, 3)
+        self.step_durations[node] = round(self.step_durations.get(node, 0.0) + duration, 3)
+        return duration
 
     async def emit(
         self,
@@ -127,8 +154,9 @@ async def stream_with_events(
 
     Uses LangGraph's ``tasks`` stream mode: a chunk with ``input`` marks a
     node start, a chunk with ``result`` its finish. A node's finish event
-    carries its phase, the data funnel (cleaning) and the sourcing report
-    (sourcing, under ``sourcing``). If a node raises, a "failed" event is
+    carries its phase, its duration (``duration_seconds``, also collected in
+    ``emitter.step_durations``), the data funnel (cleaning) and the sourcing
+    report (sourcing, under ``sourcing``). If a node raises, a "failed" event is
     emitted for it and the exception is re-raised.
 
     Args:
@@ -147,6 +175,7 @@ async def stream_with_events(
             name = str(chunk.get("name", "unknown"))
             if "input" in chunk:
                 running = name
+                emitter.start_step(name)
                 await emitter.emit(name, "started", payload=counts)
                 continue
             writes = chunk.get("result")
@@ -156,8 +185,10 @@ async def stream_with_events(
             phase = writes.get("current_phase")
             funnel = writes.get("data_funnel")
             sourcing = writes.get("sourcing_report")
+            duration = emitter.finish_step(name)
             extra = {
                 **({"phase": phase} if isinstance(phase, str) else {}),
+                **({"duration_seconds": duration} if duration is not None else {}),
                 **({"funnel": funnel} if isinstance(funnel, Mapping) else {}),
                 **({"sourcing": sourcing} if isinstance(sourcing, Mapping) and sourcing else {}),
             }
@@ -166,6 +197,7 @@ async def stream_with_events(
             running = None
     except Exception as exc:
         if running is not None:
+            emitter.finish_step(running)
             await emitter.emit(running, "failed", str(exc) or type(exc).__name__, counts)
         raise
     return counts

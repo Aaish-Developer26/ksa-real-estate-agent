@@ -9,7 +9,14 @@ from pydantic import BaseModel, Field, StringConstraints
 
 RunStatus = Literal["queued", "running", "completed", "completed_no_data", "failed"]
 DropReason = Literal[
-    "non_listing_url", "missing_price", "missing_area", "unknown_district", "out_of_scope", "failed_validation"
+    "non_listing_url",
+    "missing_price",
+    "missing_area",
+    "implausible_area",
+    "implausible_price_per_sqm",
+    "unknown_district",
+    "out_of_scope",
+    "failed_validation",
 ]
 EventStatus = Literal["started", "completed", "failed"]
 DistrictName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z_]{1,63}$")]
@@ -47,6 +54,9 @@ class RunSummary(BaseModel):
     duration_seconds: float | None = Field(description="completed_at − (started_at or created_at)")
     total_listings: int
     params: dict[str, Any] = Field(description="Request parameters recorded at submission")
+    step_durations: dict[str, float] | None = Field(
+        default=None, description="Seconds per pipeline step (graph node), recorded when the run finishes"
+    )
 
 
 class RunListResponse(BaseModel):
@@ -62,6 +72,7 @@ class DataFunnel(BaseModel):
     valid: int = Field(ge=0)
     dropped: int = Field(ge=0)
     dropped_by_reason: dict[DropReason, int]
+    flagged_outliers: int = Field(default=0, ge=0, description="Valid listings flagged as price/m² outliers (kept)")
 
 
 class RunDetail(RunSummary):

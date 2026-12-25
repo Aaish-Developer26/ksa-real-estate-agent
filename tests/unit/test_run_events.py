@@ -127,3 +127,13 @@ async def test_nodes_without_a_sourcing_report_carry_none() -> None:
     repo = RecordingRepo()
     await stream_with_events(FakeGraph(HAPPY_PATH), object(), {}, RunEventEmitter("run-1", repo))  # type: ignore[arg-type]
     assert all("sourcing" not in payload for *_, payload in repo.events)
+
+
+async def test_finish_events_carry_step_durations() -> None:
+    repo = RecordingRepo()
+    emitter = RunEventEmitter("run-1", repo)
+    await stream_with_events(FakeGraph(HAPPY_PATH), object(), {}, emitter)  # type: ignore[arg-type]
+    finished = [event for event in repo.events if event[1] == "completed"]
+    assert finished and all("duration_seconds" in event[3] for event in finished)
+    assert set(emitter.step_durations) == {event[0] for event in finished}
+    assert all(seconds >= 0 for seconds in emitter.step_durations.values())

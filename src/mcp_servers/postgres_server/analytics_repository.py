@@ -56,7 +56,7 @@ latest AS (
         cl.area_sqm, cl.price_per_sqm, cl.district,
         COALESCE(cl.property_type, 'other') AS property_type,
         cl.rera_number, cl.is_waqf, cl.is_foreign_ownership_restricted,
-        cl.normalized_at, cl.is_mock
+        cl.normalized_at, cl.is_mock, cl.is_price_outlier, cl.outlier_reason
     FROM cleaned_listings cl
     WHERE cl.price_per_sqm > 0 AND cl.district IS NOT NULL
       AND {_mode_filter("cl.is_mock", mode_param)}
@@ -104,7 +104,8 @@ SELECT
     (SELECT COUNT(DISTINCT district) FROM scored) AS districts_covered,
     (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_sqm) FROM scored)
         AS median_price_per_sqm,
-    (SELECT COUNT(*) FROM scored WHERE discount_pct >= $1::double precision)
+    (SELECT COUNT(*) FROM scored
+        WHERE discount_pct >= $1::double precision AND NOT is_price_outlier)
         AS undervalued_count,
     (SELECT COUNT(*) FROM compliance_flags f
         JOIN scored s ON s.listing_id = f.listing_id AND s.run_id = f.run_id
@@ -158,7 +159,8 @@ GROUP BY district, bucket
 ORDER BY district, bucket
 """
 
-# $1 district, $2 property_type, $3 min discount, $4 is_mock (page adds $5 limit, $6 offset)
+# $1 district, $2 property_type, $3 min discount, $4 is_mock, $5 exclude outliers
+# (page adds $6 limit, $7 offset)
 _LISTINGS_FILTERED_CTE: str = (
     _scored_listings_cte(4)
     + """,
@@ -167,6 +169,7 @@ filtered AS (
     WHERE ($1::text IS NULL OR district = $1::text)
       AND ($2::text IS NULL OR property_type = $2::text)
       AND ($3::double precision IS NULL OR discount_pct >= $3::double precision)
+      AND (NOT $5::boolean OR NOT is_price_outlier)
 )
 """
 )
@@ -192,7 +195,7 @@ LEFT JOIN LATERAL (
     WHERE cf.listing_id = f.listing_id AND cf.run_id = f.run_id
 ) fl ON TRUE
 ORDER BY f.discount_pct DESC, f.listing_id
-LIMIT $5 OFFSET $6
+LIMIT $6 OFFSET $7
 """
 
 # $1 listing_id, $2 is_mock
@@ -296,7 +299,10 @@ def _listing_row_to_dict(row: Any, flags: list[dict[str, Any]]) -> dict[str, Any
         "is_foreign_ownership_restricted": bool(row["is_foreign_ownership_restricted"]),
         "district_median_price_per_sqm": float(row["district_median_price_per_sqm"]),
         "discount_vs_district_median_pct": discount,
-        "is_undervalued": discount >= UNDERVALUED_DISCOUNT_PCT,
+        # A flagged price/m² outlier is "suspect — verify", never an opportunity.
+        "is_undervalued": discount >= UNDERVALUED_DISCOUNT_PCT and not row.get("is_price_outlier"),
+        "is_price_outlier": bool(row.get("is_price_outlier")),
+        "outlier_reason": row.get("outlier_reason"),
         "normalized_at": row["normalized_at"],
         "compliance_flags": flags,
     }
@@ -460,6 +466,7 @@ class AnalyticsRepository:
         limit: int,
         offset: int,
         is_mock: bool | None = False,
+        exclude_outliers: bool = False,
     ) -> dict[str, Any]:
         """Page of listings scored against their district median price/m².
 
@@ -470,6 +477,8 @@ class AnalyticsRepository:
             limit: Page size.
             offset: Number of rows to skip.
             is_mock: Data mode filter (False live, True demo, None all).
+            exclude_outliers: Leave out flagged price/m² outliers (used by
+                the "undervalued only" filter).
 
         Returns:
             ``{"total": int, "items": [listing dicts]}`` sorted by
@@ -478,7 +487,7 @@ class AnalyticsRepository:
         Raises:
             DataLayerError: If either query fails.
         """
-        filters = (district, property_type, min_discount_pct, is_mock)
+        filters = (district, property_type, min_discount_pct, is_mock, exclude_outliers)
         count_rows = await self._fetch("count_scored_listings", _LISTINGS_COUNT_SQL, *filters)
         total = int(count_rows[0][0])
         if total == 0 or offset >= total:

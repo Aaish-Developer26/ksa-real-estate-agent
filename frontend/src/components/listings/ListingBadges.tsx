@@ -1,10 +1,20 @@
 import type { AnalyticsListing, ComplianceFlagSummary, Severity } from "../../api/types";
-import { discountBadge, listingFlagBadges, riskBadge, severityBadge } from "../../lib/listingBadges";
+import { discountBadge, listingFlagBadges, outlierBadge, riskBadge, severityBadge } from "../../lib/listingBadges";
 import { Badge } from "../ui/Badge";
 
 export function DiscountBadge({ discountPct }: { discountPct: number }) {
   const { label, tone } = discountBadge(discountPct);
   return <Badge tone={tone}>{label}</Badge>;
+}
+
+export function OutlierBadge({ listing }: { listing: AnalyticsListing }) {
+  const badge = outlierBadge(listing);
+  if (badge === null) return null;
+  return (
+    <span title={listing.outlier_reason ?? undefined}>
+      <Badge tone={badge.tone}>{badge.label}</Badge>
+    </span>
+  );
 }
 
 export function RiskBadge({ flags }: { flags: readonly ComplianceFlagSummary[] }) {

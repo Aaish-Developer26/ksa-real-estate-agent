@@ -233,8 +233,8 @@ class ListingRepository:
                         run_id, listing_id, source_url, title_en, price_sar,
                         area_sqm, price_per_sqm, district, property_type,
                         rera_number, is_waqf, is_foreign_ownership_restricted,
-                        normalized_at, is_mock
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                        normalized_at, is_mock, is_price_outlier, outlier_reason
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                     ON CONFLICT (run_id, listing_id) DO NOTHING
                     """,
                     [
@@ -253,6 +253,8 @@ class ListingRepository:
                             listing.get("is_foreign_ownership_restricted", False),
                             _parse_timestamp(listing.get("normalized_at")),
                             is_mock,
+                            bool(listing.get("is_price_outlier", False)),
+                            listing.get("outlier_reason"),
                         )
                         for listing in listings
                     ],
@@ -365,11 +367,15 @@ class ListingRepository:
         )
         return [dict(row) for row in rows]
 
-    async def get_price_benchmarks(self, districts: list[str]) -> dict[str, float]:
+    async def get_price_benchmarks(
+        self, districts: list[str], is_mock: bool | None = None
+    ) -> dict[str, float]:
         """Calculate the average price per square meter for each district.
 
         Args:
             districts: District names to compute benchmarks for.
+            is_mock: Data mode (True demo, False live, None all), so live
+                benchmarks are never skewed by demo rows.
 
         Returns:
             A dict mapping district name to average price_per_sqm. Empty
@@ -382,8 +388,10 @@ class ListingRepository:
         try:
             rows = await pool.fetch(
                 "SELECT district, AVG(price_per_sqm) AS avg_price_per_sqm "
-                "FROM cleaned_listings WHERE district = ANY($1) GROUP BY district",
+                "FROM cleaned_listings WHERE district = ANY($1) "
+                "AND ($2::boolean IS NULL OR is_mock = $2::boolean) GROUP BY district",
                 districts,
+                is_mock,
             )
         except Exception as exc:
             logger.error(

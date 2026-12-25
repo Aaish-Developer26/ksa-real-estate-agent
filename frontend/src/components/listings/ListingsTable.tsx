@@ -2,7 +2,7 @@ import type { MouseEvent } from "react";
 
 import type { AnalyticsListing } from "../../api/types";
 import { formatInteger, formatSar, formatSarCompact, humanize } from "../../lib/format";
-import { DiscountBadge, FlagBadges, RiskBadge } from "./ListingBadges";
+import { DiscountBadge, FlagBadges, OutlierBadge, RiskBadge } from "./ListingBadges";
 import { SourceLink } from "./SourceLink";
 
 /*
@@ -100,7 +100,10 @@ function ListingRow({ listing, onSelect, showFlags }: RowProps) {
         {listing.price_sar !== null && <div className={NARROW_ONLY}>{formatSarCompact(listing.price_sar)}</div>}
       </td>
       <td className={CELL}>
-        <DiscountBadge discountPct={listing.discount_vs_district_median_pct} />
+        <div className="flex flex-wrap items-center gap-1">
+          <DiscountBadge discountPct={listing.discount_vs_district_median_pct} />
+          <OutlierBadge listing={listing} />
+        </div>
         <div className={NARROW_STACK}>
           <RiskBadge flags={listing.compliance_flags} />
         </div>

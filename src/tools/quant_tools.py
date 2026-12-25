@@ -69,6 +69,40 @@ def detect_price_outliers(
     ]
 
 
+# Modified z-score constants (Iglewicz & Hoaglin): 0.6745 makes the MAD
+# comparable to a standard deviation for normal data; 1.253314 does the same
+# for the mean absolute deviation, used when more than half the values tie.
+_MAD_SCALE: float = 0.6745
+_MEAN_AD_SCALE: float = 1.253314
+
+
+def robust_z_scores(values: list[float]) -> list[float]:
+    """Modified z-score of each value: distance from the median in MAD units.
+
+    ``z = 0.6745 * (x - median) / MAD``. When the MAD is 0 (over half the
+    values are equal) the mean absolute deviation is used instead
+    (``z = (x - median) / (1.253314 * meanAD)``); when that is also 0 every
+    value equals the median and every score is 0.
+
+    Args:
+        values: Sample values (e.g. a district's price/m²).
+
+    Returns:
+        One signed score per value, in input order; empty for empty input.
+    """
+    if not values:
+        return []
+    data = np.array(values, dtype=float)
+    deviations = data - float(np.median(data))
+    mad = float(np.median(np.abs(deviations)))
+    if mad > 0:
+        return [round(float(z), 3) for z in _MAD_SCALE * deviations / mad]
+    mean_ad = float(np.mean(np.abs(deviations)))
+    if mean_ad == 0:
+        return [0.0] * len(values)
+    return [round(float(z), 3) for z in deviations / (_MEAN_AD_SCALE * mean_ad)]
+
+
 def compute_undervalue_discount(
     listing_price_per_sqm: float,
     district_avg_price_per_sqm: float,

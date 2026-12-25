@@ -269,9 +269,15 @@ async def _run_pipeline_async(
             RUN_NODE,
             "failed" if run_failed else "completed",
             report.splitlines()[0] if run_failed and report else no_data_message if no_data else None,
-            {**counts, "outcome": "no_data" if no_data else run_status, "funnel": funnel},
+            {
+                **counts, "outcome": "no_data" if no_data else run_status, "funnel": funnel,
+                "step_durations": emitter.step_durations,
+            },
         )
-        await run_repo.finish_run(run_id, run_status, report, len(cleaned_listings), funnel)
+        await run_repo.finish_run(
+            run_id, run_status, report, len(cleaned_listings), funnel,
+            step_durations=emitter.step_durations,
+        )
 
         logger.info("Pipeline finished", extra={"run_id": run_id, "run_status": run_status})
 

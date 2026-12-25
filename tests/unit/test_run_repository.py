@@ -124,8 +124,24 @@ async def test_finish_run_stores_funnel_and_get_run_decodes_it() -> None:
         run = await repo.get_run("run-1")
     sql, *params = pool.execute.call_args.args
     assert "data_funnel = $6::jsonb" in sql
-    assert params[-1] == json.dumps(funnel)
+    assert params[5] == json.dumps(funnel)
+    assert params[6] is None  # no step durations recorded
     assert run is not None and run["data_funnel"] == funnel and run["status"] == "completed_no_data"
+
+
+async def test_finish_run_stores_step_durations_and_runs_return_them() -> None:
+    durations = {"sourcing_agent": 4.2, "cleaning_agent": 9.87}
+    pool = MagicMock()
+    pool.execute = AsyncMock(return_value="UPDATE 1")
+    pool.fetchrow = AsyncMock(return_value=_run_row(step_durations=json.dumps(durations)))
+    with patch(POOL_PATH, return_value=pool):
+        repo = RunRepository()
+        await repo.finish_run("run-1", "completed", "REPORT", 3, None, step_durations=durations)
+        run = await repo.get_run("run-1")
+    sql, *params = pool.execute.call_args.args
+    assert "step_durations = $7::jsonb" in sql
+    assert params[6] == json.dumps(durations)
+    assert run is not None and run["step_durations"] == durations
 
 
 async def test_finish_run_without_funnel_stores_null() -> None:
@@ -133,4 +149,4 @@ async def test_finish_run_without_funnel_stores_null() -> None:
     pool.execute = AsyncMock(return_value="UPDATE 1")
     with patch(POOL_PATH, return_value=pool):
         await RunRepository().finish_run("run-1", "failed", "boom", 0)
-    assert pool.execute.call_args.args[-1] is None
+    assert pool.execute.call_args.args[-2:] == (None, None)

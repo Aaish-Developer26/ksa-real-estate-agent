@@ -125,7 +125,11 @@ class AnalyticsListing(BaseModel):
     discount_vs_district_median_pct: float = Field(
         description="Positive = below district median (cheaper), negative = above"
     )
-    is_undervalued: bool
+    is_undervalued: bool = Field(description="≥ 20% below the district median and not a flagged outlier")
+    is_price_outlier: bool = Field(
+        default=False, description="Price/m² is a robust outlier in its district (suspect — verify)"
+    )
+    outlier_reason: str | None = Field(default=None, description="Why the listing was flagged")
     normalized_at: datetime | None = Field(
         default=None, description="When the Cleaning agent normalised this snapshot"
     )

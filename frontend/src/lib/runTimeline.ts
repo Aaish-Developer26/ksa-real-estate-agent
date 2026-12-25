@@ -61,6 +61,12 @@ function initialStep(step: PipelineStep): StepState {
   return { ...step, status: "waiting", startedAt: null, finishedAt: null, durationMs: null, count: null, message: null };
 }
 
+/** The worker's measured step duration, when the finish event carries one. */
+function storedDurationMs(event: RunEvent): number | null {
+  const seconds = event.payload.duration_seconds;
+  return typeof seconds === "number" ? Math.round(seconds * 1000) : null;
+}
+
 function applyStepEvent(step: StepState, event: RunEvent): StepState {
   const at = Date.parse(event.created_at);
   if (event.status === "started") return { ...step, status: "running", startedAt: at };
@@ -71,7 +77,7 @@ function applyStepEvent(step: StepState, event: RunEvent): StepState {
     ...step,
     status: done ? "done" : "failed",
     finishedAt: at,
-    durationMs: step.startedAt === null ? null : at - step.startedAt,
+    durationMs: storedDurationMs(event) ?? (step.startedAt === null ? null : at - step.startedAt),
     count: typeof count === "number" ? count : step.count,
     message: event.message,
   };

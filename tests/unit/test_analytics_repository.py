@@ -82,7 +82,8 @@ async def test_get_scored_listings_maps_decimals_and_flags_json() -> None:
     assert item["discount_vs_district_median_pct"] == 16.67
     assert item["is_undervalued"] is False
     assert item["compliance_flags"][0]["severity"] == "critical"
-    assert pool.fetch.call_args.args[1:] == ("Olaya", None, 10.0, False, 50, 0)
+    # district, type, min discount, is_mock, exclude_outliers, limit, offset
+    assert pool.fetch.call_args.args[1:] == ("Olaya", None, 10.0, False, False, 50, 0)
 
 
 async def test_query_failure_raises_data_layer_error() -> None:
@@ -198,7 +199,8 @@ async def test_data_mode_reaches_every_query_as_is_mock_param(is_mock: bool | No
 async def test_listing_page_query_filters_before_ranking_and_keeps_limit_offset() -> None:
     from src.mcp_servers.postgres_server.analytics_repository import _LISTINGS_PAGE_SQL
 
-    assert "LIMIT $5 OFFSET $6" in _LISTINGS_PAGE_SQL
+    assert "LIMIT $6 OFFSET $7" in _LISTINGS_PAGE_SQL
+    assert "(NOT $5::boolean OR NOT is_price_outlier)" in _LISTINGS_PAGE_SQL
     # The mode filter sits inside `latest`, so medians are per mode.
     latest = _LISTINGS_PAGE_SQL.split("district_medians AS")[0]
     assert "($4::boolean IS NULL OR cl.is_mock = $4::boolean)" in latest

@@ -68,6 +68,12 @@ class CleanedListing(BaseModel):
         is_waqf: Whether the property is flagged as Waqf.
         is_foreign_ownership_restricted: Whether foreign ownership is restricted.
         normalized_at: ISO 8601 timestamp of when normalization occurred.
+        portal: Source portal of a live listing (None for demo data).
+        price_source: Where the price came from in the search result.
+        area_source: Where the area came from in the search result.
+        is_price_outlier: Price/m² is a robust outlier within its district
+            in this run (flagged, not dropped; never an "undervalued" pick).
+        outlier_reason: Why the listing was flagged as an outlier.
     """
 
     listing_id: str
@@ -84,6 +90,11 @@ class CleanedListing(BaseModel):
     is_waqf: bool = False
     is_foreign_ownership_restricted: bool = False
     normalized_at: str = ""
+    portal: str | None = None
+    price_source: Literal["title", "snippet"] | None = None
+    area_source: Literal["title", "snippet"] | None = None
+    is_price_outlier: bool = False
+    outlier_reason: str | None = None
 
 
 class ComplianceFlag(BaseModel):
@@ -100,10 +111,12 @@ class ComplianceFlag(BaseModel):
     listing_id: str
     flag_type: Literal[
         "missing_rera",
+        "rera_unverified",
         "waqf_property",
         "foreign_ownership_restricted",
         "price_outlier",
         "area_outlier",
+        "duplicate_listing",
         "vat_applicable",
     ]
     severity: Literal["low", "medium", "high", "critical"]
@@ -129,6 +142,8 @@ class AgentState(BaseModel):
         analysis_summary: Final narrative analysis summary.
         compliance_flags: Accumulated compliance flags from the Risk Agent.
         compliance_report: Final narrative compliance report.
+        market_notes: Market-level notes that apply to every listing in the
+            run (e.g. foreign ownership), kept out of per-listing flags.
         investment_report: Final investment-grade due diligence report.
         use_mock_data: Per-run data mode — True sources the mock dataset,
             False runs live Brave searches.
@@ -170,5 +185,6 @@ class AgentState(BaseModel):
         default_factory=list
     )
     compliance_report: str = ""
+    market_notes: list[str] = Field(default_factory=list)
 
     investment_report: str = ""

@@ -84,7 +84,11 @@ export interface AnalyticsListing {
   is_foreign_ownership_restricted: boolean;
   district_median_price_per_sqm: number;
   discount_vs_district_median_pct: number;
+  /** At least 20% below the district median and not a flagged outlier. */
   is_undervalued: boolean;
+  /** Price/m² is a robust outlier within its district: suspect — verify (never an opportunity). */
+  is_price_outlier: boolean;
+  outlier_reason: string | null;
   normalized_at: string | null;
   compliance_flags: ComplianceFlagSummary[];
 }
@@ -159,6 +163,8 @@ export type DropReason =
   | "non_listing_url"
   | "missing_price"
   | "missing_area"
+  | "implausible_area"
+  | "implausible_price_per_sqm"
   | "unknown_district"
   | "out_of_scope"
   | "failed_validation";
@@ -169,6 +175,8 @@ export interface DataFunnel {
   valid: number;
   dropped: number;
   dropped_by_reason: Record<DropReason, number>;
+  /** Valid listings flagged as price/m² outliers (kept, shown as "suspect — verify"). */
+  flagged_outliers: number;
 }
 /** One search query the sourcing agent sent (live runs). */
 export interface SourcingQuery {
@@ -248,6 +256,8 @@ export interface RunSummary {
   duration_seconds: number | null;
   total_listings: number;
   params: RunParams;
+  /** Seconds per pipeline step (graph node), recorded when the run finished. */
+  step_durations?: Record<string, number> | null;
 }
 
 export interface RunListResponse {
