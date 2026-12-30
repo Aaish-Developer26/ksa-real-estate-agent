@@ -33,12 +33,10 @@ from src.api.schemas.analytics import (
     PriceHistoryPoint,
     PriceHistoryResponse,
 )
+from src.core.config import get_settings
 from src.core.exceptions import InvalidQueryError, ResourceNotFoundError
 from src.core.logging_setup import get_logger
-from src.mcp_servers.postgres_server.analytics_repository import (
-    UNDERVALUED_DISCOUNT_PCT,
-    AnalyticsRepository,
-)
+from src.mcp_servers.postgres_server.analytics_repository import AnalyticsRepository
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
@@ -103,7 +101,7 @@ async def get_kpis(repo: Repo, data_mode: DataModeParam = "live") -> KPIResponse
     """
     with _endpoint_scope("kpis", {"data_mode": data_mode}):
         kpis = await repo.get_kpis(is_mock=_is_mock(data_mode))
-        return KPIResponse(**kpis, undervalued_threshold_pct=UNDERVALUED_DISCOUNT_PCT)
+        return KPIResponse(**kpis, undervalued_threshold_pct=get_settings().undervalued_discount)
 
 
 @router.get("/heatmap", response_model=HeatmapResponse)
@@ -217,8 +215,9 @@ async def get_listings(
         repo: Injected analytics repository.
         district: Optional district filter.
         property_type: Optional property type filter.
-        undervalued_only: Only listings at least 20% below district median
-            that are not flagged as price/m² outliers.
+        undervalued_only: Only listings at least ``UNDERVALUED_DISCOUNT``
+            below their district benchmark (median) that are not flagged as
+            price/m² outliers.
         min_discount_pct: Minimum discount vs district median (percent).
         limit: Page size (1–200).
         offset: Rows to skip (0–10000).
@@ -239,7 +238,7 @@ async def get_listings(
     with _endpoint_scope("listings", params):
         thresholds = [t for t in (min_discount_pct,) if t is not None]
         if undervalued_only:
-            thresholds.append(UNDERVALUED_DISCOUNT_PCT)
+            thresholds.append(get_settings().undervalued_discount)
         page = await repo.get_scored_listings(
             district=district,
             property_type=property_type,

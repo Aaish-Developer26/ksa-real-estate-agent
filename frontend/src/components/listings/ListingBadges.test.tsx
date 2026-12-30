@@ -76,7 +76,7 @@ describe("severity and regulatory flag badges", () => {
         listing={{
           listing_id: "RYD-1", run_id: null, title_en: null, source_url: null, price_sar: null, area_sqm: null,
           price_per_sqm: 5000, district: "Olaya", property_type: "villa", is_waqf: true,
-          ad_licence_number: null, district_median_price_per_sqm: 7000,
+          ad_licence_number: null, district_median_price_per_sqm: 7000, benchmark_listing_count: 5,
           discount_vs_district_median_pct: 28.6, is_undervalued: true, is_price_outlier: false, outlier_reason: null,
           normalized_at: null, compliance_flags: [],
         }}
@@ -90,7 +90,7 @@ describe("outlier badge", () => {
   const base: AnalyticsListing = {
     listing_id: "BAYUT-88122933", run_id: null, title_en: null, source_url: null, price_sar: 6_200_000, area_sqm: 200,
     price_per_sqm: 31_000, district: "Al_Malqa", property_type: "villa", is_waqf: false,
-    ad_licence_number: null, district_median_price_per_sqm: 12_000, discount_vs_district_median_pct: -158,
+    ad_licence_number: null, district_median_price_per_sqm: 12_000, benchmark_listing_count: 5, discount_vs_district_median_pct: -158,
     is_undervalued: false, is_price_outlier: true, outlier_reason: "price/m² 31,000 SAR is far above the median",
     normalized_at: null, compliance_flags: [],
   };
@@ -105,5 +105,11 @@ describe("outlier badge", () => {
     expect(screen.getByText("Suspect — verify").closest("span[title]")?.getAttribute("title")).toMatch(/31,000/);
     rerender(<OutlierBadge listing={{ ...base, is_price_outlier: false }} />);
     expect(container.textContent).toBe("");
+  });
+});
+
+describe("discount badge without a benchmark (6E.3e)", () => {
+  it("says there is no benchmark instead of showing a discount", () => {
+    expect(discountBadge(null)).toEqual({ label: "No benchmark", tone: "neutral" });
   });
 });

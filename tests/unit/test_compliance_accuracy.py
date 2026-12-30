@@ -113,6 +113,7 @@ def cleaned(listing_id: str, district: str, **extra: Any) -> CleanedListing:
 STATE = AgentState(
     run_id="r", use_mock_data=False, districts=["Olaya", "Al_Malqa", "KAFD"],
     district_benchmarks={"Olaya": 9_474.71, "Al_Malqa": 0.0},
+    benchmark_listing_counts={"Olaya": 7},
     undervalued_listing_ids=["BAYUT-1"],
     cleaned_listings=[cleaned("BAYUT-1", "Olaya"), cleaned("BAYUT-2", "Olaya", is_price_outlier=True,
                                                            outlier_reason="x"), cleaned("BAYUT-3", "Al_Malqa")],
@@ -122,7 +123,7 @@ STATE = AgentState(
 
 def test_market_summary_is_built_in_code_from_benchmarks() -> None:
     assert market_summary(STATE) == (
-        "Olaya: benchmark 9,475 SAR/m² (average of stored live listings); 2 listing(s) in this run, "
+        "Olaya: benchmark 9,475 SAR/m² (median of 7 live listings, outliers excluded); 2 listing(s) in this run, "
         "1 at least 20% below the benchmark, 1 flagged as price outliers. "
         "2 other selected district(s) had too few listings for a benchmark."
     )
@@ -141,7 +142,7 @@ def test_market_summary_without_any_benchmark() -> None:
 
 def test_demo_summary_names_the_demo_source() -> None:
     state = STATE.model_copy(update={"use_mock_data": True})
-    assert "average of stored demo listings" in market_summary(state)
+    assert "median of 7 demo listings" in market_summary(state)
 
 
 def test_data_source_carries_one_rega_licence_note() -> None:
@@ -169,7 +170,7 @@ def test_api_listing_has_no_rera_or_foreign_fields() -> None:
 
 def test_retired_flag_types_are_filtered_from_every_flag_query() -> None:
     assert set(analytics.RETIRED_FLAG_TYPES) == {"missing_rera", "rera_unverified", "foreign_ownership_restricted"}
-    for sql in (analytics._KPI_SQL, analytics._LISTINGS_PAGE_SQL, analytics._LISTING_FLAGS_SQL):
+    for sql in (analytics._KPI_SQL, analytics._PAGE_FLAGS_SQL, analytics._LISTING_FLAGS_SQL):
         assert "cf.flag_type NOT IN ('missing_rera', 'rera_unverified', 'foreign_ownership_restricted')" in sql
-    assert "rera_number" not in analytics._LISTINGS_PAGE_SQL
-    assert "is_foreign_ownership_restricted" not in analytics._LISTINGS_PAGE_SQL
+    assert "rera_number" not in analytics._LATEST_SQL
+    assert "is_foreign_ownership_restricted" not in analytics._LATEST_SQL

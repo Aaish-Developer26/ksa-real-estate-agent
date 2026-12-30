@@ -78,7 +78,7 @@ async def test_repository_get_price_benchmarks_empty_result() -> None:
 
     repository = ListingRepository()
     with patch(
-        "src.mcp_servers.postgres_server.repository.get_pool", return_value=mock_pool
+        "src.mcp_servers.postgres_server.analytics_repository.get_pool", return_value=mock_pool
     ):
         result = await repository.get_price_benchmarks(["Olaya"])
 

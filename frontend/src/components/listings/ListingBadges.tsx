@@ -2,7 +2,7 @@ import type { AnalyticsListing, ComplianceFlagSummary, Severity } from "../../ap
 import { discountBadge, listingFlagBadges, outlierBadge, riskBadge, severityBadge } from "../../lib/listingBadges";
 import { Badge } from "../ui/Badge";
 
-export function DiscountBadge({ discountPct }: { discountPct: number }) {
+export function DiscountBadge({ discountPct }: { discountPct: number | null }) {
   const { label, tone } = discountBadge(discountPct);
   return <Badge tone={tone}>{label}</Badge>;
 }

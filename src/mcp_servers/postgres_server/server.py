@@ -113,7 +113,7 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="get_price_benchmarks",
-            description="Get average price per sqm benchmarks by district",
+            description="District benchmarks: median price per m² of the latest non-outlier listings",
             inputSchema={
                 "type": "object",
                 "properties": {

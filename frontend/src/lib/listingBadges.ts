@@ -49,8 +49,9 @@ export function outlierBadge(listing: Pick<AnalyticsListing, "is_price_outlier">
   return listing.is_price_outlier ? { label: "Suspect — verify", tone: "warn" } : null;
 }
 
-/** 23.4 → "-23%" (below median); -5 → "+5%" (above median). */
-export function discountBadge(discountPct: number): BadgeSpec {
+/** 23.4 → "-23%" (below median); -5 → "+5%" (above median); null → "No benchmark". */
+export function discountBadge(discountPct: number | null): BadgeSpec {
+  if (discountPct === null) return { label: "No benchmark", tone: "neutral" };
   const rounded = Math.round(discountPct);
   if (rounded > 0) return { label: `-${rounded}%`, tone: "primary" };
   if (rounded < 0) return { label: `+${Math.abs(rounded)}%`, tone: "neutral" };

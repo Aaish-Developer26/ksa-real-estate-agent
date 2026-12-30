@@ -85,6 +85,13 @@ class Settings(BaseSettings):
             run before its price/m² outliers are flagged.
         outlier_robust_z: Robust z-score (median/MAD) above which a listing's
             price/m² is flagged as an outlier (flagged, not dropped).
+            Also the number of non-outlier listings a district needs for a
+            price benchmark (valuation, 6E.3e).
+        undervalued_discount: Discount vs the district benchmark (percent,
+            e.g. 20 = 20% below the median) at or above which a listing is
+            undervalued. Decided in code, never by the LLM.
+        analyst_commentary: Let the analyst LLM write an optional short
+            commentary (one call). Off by default; the report never uses it.
     """
 
     # LLM Configuration — keys are optional; the active provider's is validated below.
@@ -131,6 +138,10 @@ class Settings(BaseSettings):
     max_price_per_sqm: float = Field(default=60_000.0, gt=0)
     outlier_min_district_listings: int = Field(default=5, ge=3)
     outlier_robust_z: float = Field(default=3.5, gt=0)
+
+    # Valuation (analyst, report and analytics API share these).
+    undervalued_discount: float = Field(default=20.0, gt=0, lt=100)
+    analyst_commentary: bool = False
 
     model_config = SettingsConfigDict(
         env_file=".env",

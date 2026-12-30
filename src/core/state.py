@@ -135,9 +135,16 @@ class AgentState(BaseModel):
         errors: Accumulated structured error records from any node.
         raw_listings: Accumulated raw listings from the Sourcing Agent.
         cleaned_listings: Accumulated cleaned listings from the Cleaning Agent.
-        district_benchmarks: District-level price/m² benchmarks from the Analyst Agent.
-        undervalued_listing_ids: Listing IDs identified as undervalued.
-        analysis_summary: Final narrative analysis summary.
+        district_benchmarks: District → median price/m² of its non-outlier
+            listings (``quant_tools.district_benchmarks``), only districts
+            with enough listings.
+        benchmark_listing_counts: District → how many listings its
+            benchmark median uses.
+        undervalued_threshold_pct: The ``UNDERVALUED_DISCOUNT`` the run used.
+        undervalued_listing_ids: Undervalued listing ids, decided in code
+            (largest discount first).
+        analysis_summary: Optional short LLM commentary ("" when off); the
+            report never uses it.
         compliance_flags: Accumulated compliance flags from the Risk Agent.
         compliance_report: Final narrative compliance report.
         market_notes: Market-level notes that apply to every listing in the
@@ -176,6 +183,8 @@ class AgentState(BaseModel):
     )
 
     district_benchmarks: dict[str, float] = Field(default_factory=dict)
+    benchmark_listing_counts: dict[str, int] = Field(default_factory=dict)
+    undervalued_threshold_pct: float = 20.0
     undervalued_listing_ids: list[str] = Field(default_factory=list)
     analysis_summary: str = ""
 

@@ -122,11 +122,21 @@ class AnalyticsListing(BaseModel):
     ad_licence_number: str | None = Field(
         default=None, description="Advertisement licence number as shown in the listing text — not verified"
     )
-    district_median_price_per_sqm: float
-    discount_vs_district_median_pct: float = Field(
-        description="Positive = below district median (cheaper), negative = above"
+    district_median_price_per_sqm: float | None = Field(
+        default=None,
+        description="District benchmark: median price/m² of its non-outlier listings "
+        "(null when the district has too few listings)",
     )
-    is_undervalued: bool = Field(description="≥ 20% below the district median and not a flagged outlier")
+    benchmark_listing_count: int | None = Field(
+        default=None, description="How many listings the district benchmark median uses"
+    )
+    discount_vs_district_median_pct: float | None = Field(
+        default=None,
+        description="Positive = below district median (cheaper), negative = above; null without a benchmark",
+    )
+    is_undervalued: bool = Field(
+        description="At least UNDERVALUED_DISCOUNT below the district benchmark and not a flagged outlier"
+    )
     is_price_outlier: bool = Field(
         default=False, description="Price/m² is a robust outlier in its district (suspect — verify)"
     )

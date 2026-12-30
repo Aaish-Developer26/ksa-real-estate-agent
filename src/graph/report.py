@@ -8,6 +8,7 @@ from typing import Any
 from src.agents.sourcing.portals import display_listing_id, portal_label
 from src.core.districts import display_name
 from src.core.state import AgentState, CleanedListing
+from src.tools.quant_tools import compute_undervalue_discount
 
 RULE = "═══════════════════════════════════════════════════"
 
@@ -150,15 +151,15 @@ def market_summary(state: AgentState) -> str:
     """
     usable, insufficient = split_benchmarks(state.district_benchmarks, state.districts)
     undervalued = set(state.undervalued_listing_ids)
-    source = "demo" if state.use_mock_data else "live"
     sentences: list[str] = []
     for district, value in usable.items():
         in_run = [item for item in state.cleaned_listings if item.district == district]
         below = sum(item.listing_id in undervalued for item in in_run)
         outliers = sum(item.is_price_outlier for item in in_run)
         sentence = (
-            f"{display_name(district)}: benchmark {value:,.0f} SAR/m² (average of stored {source} listings); "
-            f"{len(in_run)} listing(s) in this run, {below} at least 20% below the benchmark"
+            f"{display_name(district)}: benchmark {value:,.0f} SAR/m² ({benchmark_basis(state, district)}); "
+            f"{len(in_run)} listing(s) in this run, {below} at least "
+            f"{state.undervalued_threshold_pct:g}% below the benchmark"
         )
         sentences.append(sentence + (f", {outliers} flagged as price outliers." if outliers else "."))
     if not usable:
@@ -168,12 +169,47 @@ def market_summary(state: AgentState) -> str:
     return " ".join(sentences)
 
 
-def opportunity_lines(listing_ids: list[str], cleaned: list[CleanedListing]) -> list[str]:
+def benchmark_basis(state: AgentState, district: str) -> str:
+    """How a district's benchmark was computed, e.g. "median of 12 live listings, outliers excluded".
+
+    Args:
+        state: State after the analyst.
+        district: A district with a benchmark.
+
+    Returns:
+        The description (count omitted if unknown).
+    """
+    source = "demo" if state.use_mock_data else "live"
+    count = state.benchmark_listing_counts.get(district)
+    listings = f"{count} {source} listings" if count is not None else f"{source} listings"
+    return f"median of {listings}, outliers excluded"
+
+
+def discount_label(listing: CleanedListing, benchmarks: dict[str, float]) -> str:
+    """" (46% below median)" for a listing with a benchmark, else "".
+
+    Args:
+        listing: A cleaned listing.
+        benchmarks: District → benchmark median.
+
+    Returns:
+        The label, computed with the shared quant_tools rule.
+    """
+    benchmark = benchmarks.get(listing.district)
+    if not benchmark:
+        return ""
+    return f" ({compute_undervalue_discount(listing.price_per_sqm, benchmark):.0f}% below median)"
+
+
+def opportunity_lines(
+    listing_ids: list[str], cleaned: list[CleanedListing], benchmarks: dict[str, float] | None = None
+) -> list[str]:
     """One entry per undervalued listing: real id first, URL on its own line.
 
     Args:
         listing_ids: Undervalued listing ids from the analyst.
         cleaned: Cleaned listings (for district, price and URL).
+        benchmarks: District → benchmark median, to show each discount.
 
     Returns:
         Report lines; ["  None"] when there are no opportunities.
@@ -189,7 +225,8 @@ def opportunity_lines(listing_ids: list[str], cleaned: list[CleanedListing]) -> 
             continue
         lines.append(
             f"  {display_listing_id(listing.listing_id)} — {_district_label(listing.district)} · "
-            f"{listing.property_type} · {listing.price_per_sqm:,.0f} SAR/m² · {source_label(listing)}"
+            f"{listing.property_type} · {listing.price_per_sqm:,.0f} SAR/m²"
+            f"{discount_label(listing, benchmarks or {})} · {source_label(listing)}"
         )
         if listing.source_url:
             lines.append(f"    Source: {listing.source_url}")
@@ -207,7 +244,9 @@ def benchmark_lines(state: AgentState) -> list[str]:
         the selected districts that had too few listings.
     """
     usable, insufficient = split_benchmarks(state.district_benchmarks, state.districts)
-    lines = [f"  {_district_label(d)}: {v:,.0f}" for d, v in usable.items()] or ["  None"]
+    lines = [
+        f"  {_district_label(d)}: {v:,.0f} ({benchmark_basis(state, d)})" for d, v in usable.items()
+    ] or ["  None"]
     if insufficient:
         lines.append(f"  ({len(insufficient)} selected district(s) had too few listings for a benchmark.)")
     return lines
@@ -234,15 +273,17 @@ def build_investment_report(state: AgentState) -> str:
         "───────────────",
         market_summary(state),
         "",
-        "DISTRICT BENCHMARKS (SAR/m²)",
-        "─────────────────────────────",
+        "DISTRICT BENCHMARKS (median SAR/m²)",
+        "────────────────────────────────────",
         *benchmark_lines(state),
         "",
         "INVESTMENT OPPORTUNITIES",
         "────────────────────────",
         f"Undervalued listings identified: {len(state.undervalued_listing_ids)}",
+        f"Rule: at least {state.undervalued_threshold_pct:g}% below the district median, "
+        "not a flagged outlier (decided in code).",
         "Listings:",
-        *opportunity_lines(state.undervalued_listing_ids, state.cleaned_listings),
+        *opportunity_lines(state.undervalued_listing_ids, state.cleaned_listings, state.district_benchmarks),
         "",
         "COMPLIANCE SUMMARY",
         "──────────────────",

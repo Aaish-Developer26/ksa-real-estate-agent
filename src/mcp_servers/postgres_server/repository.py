@@ -8,10 +8,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from src.core.config import get_settings
 from src.core.database import get_pool
 from src.core.exceptions import DataLayerError
 from src.core.logging_setup import get_logger
+from src.mcp_servers.postgres_server.analytics_repository import AnalyticsRepository
 from src.mcp_servers.postgres_server.schemas import ALL_SCHEMAS
+from src.tools.quant_tools import district_benchmarks
 
 logger = get_logger(__name__)
 
@@ -369,7 +372,10 @@ class ListingRepository:
     async def get_price_benchmarks(
         self, districts: list[str], is_mock: bool | None = None
     ) -> dict[str, float]:
-        """Calculate the average price per square meter for each district.
+        """District benchmark: median price/m² of the latest non-outlier listings.
+
+        Uses the shared valuation (``quant_tools.district_benchmarks``), so it
+        matches the analyst, the report and the analytics API.
 
         Args:
             districts: District names to compute benchmarks for.
@@ -377,33 +383,17 @@ class ListingRepository:
                 benchmarks are never skewed by demo rows.
 
         Returns:
-            A dict mapping district name to average price_per_sqm. Empty
-            dict if no matching data was found.
+            A dict mapping district name to median price_per_sqm; districts
+            with too few listings are left out.
 
         Raises:
             DataLayerError: If the query fails.
         """
-        pool = get_pool()
-        try:
-            rows = await pool.fetch(
-                "SELECT district, AVG(price_per_sqm) AS avg_price_per_sqm "
-                "FROM cleaned_listings WHERE district = ANY($1) "
-                "AND ($2::boolean IS NULL OR is_mock = $2::boolean) GROUP BY district",
-                districts,
-                is_mock,
-            )
-        except Exception as exc:
-            logger.error(
-                "Failed to compute price benchmarks",
-                exc_info=True,
-                extra={"districts": districts},
-            )
-            raise DataLayerError(
-                "Failed to compute price benchmarks",
-                context={"districts": ",".join(districts), "error": str(exc)},
-            ) from exc
+        points = await AnalyticsRepository().get_latest_price_points(districts, is_mock)
+        minimum = get_settings().outlier_min_district_listings
         benchmarks = {
-            row["district"]: float(row["avg_price_per_sqm"]) for row in rows
+            district: value.median_price_per_sqm
+            for district, value in district_benchmarks(points, minimum).items()
         }
         logger.debug("Computed price benchmarks", extra={"count": len(benchmarks)})
         return benchmarks

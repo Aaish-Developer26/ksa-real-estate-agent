@@ -7,22 +7,31 @@ reduces to the latest snapshot of each listing via ``DISTINCT ON``.
 Every query takes ``is_mock``: False = live data, True = demo (mock runs and
 seeded price history), None = all. Medians and discounts are computed within
 the selected mode only, so demo rows never skew live benchmarks.
+
+Listing valuation (district benchmark, discount, "undervalued") is NOT done in
+SQL: the latest snapshots are scored with ``src.tools.quant_tools`` — the same
+functions the analyst and the report use — so every number matches (6E.3e).
 """
 
 from __future__ import annotations
 
-import json
+import statistics
 from datetime import datetime, timedelta
 from typing import Any
 
+from src.core.config import get_settings
 from src.core.database import get_pool
 from src.core.exceptions import DataLayerError
 from src.core.logging_setup import get_logger
+from src.tools.quant_tools import (
+    DistrictBenchmark,
+    PricePoint,
+    Valuation,
+    district_benchmarks,
+    value_listing,
+)
 
 logger = get_logger(__name__)
-
-# Matches the Analyst agent rule: >= 20% below the district benchmark.
-UNDERVALUED_DISCOUNT_PCT: float = 20.0
 
 # Severities counted as "high risk" on the KPI strip.
 HIGH_RISK_SEVERITIES: list[str] = ["high", "critical"]
@@ -70,53 +79,25 @@ latest AS (
 """
 
 
-def _scored_listings_cte(mode_param: int) -> str:
-    """Latest snapshots scored against their district median (same data mode).
+# $1 is_mock — every latest snapshot, scored in Python (see module docstring)
+_LATEST_SQL: str = f"WITH {_latest_listings_cte(1)} SELECT * FROM latest"
 
-    Args:
-        mode_param: Positional parameter number of the is_mock filter.
-
-    Returns:
-        The ``latest``, ``district_medians`` and ``scored`` CTE bodies.
-    """
-    return (
-        _latest_listings_cte(mode_param)
-        + """,
-district_medians AS (
-    SELECT district,
-           percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_sqm)
-               AS median_price_per_sqm
-    FROM latest
-    GROUP BY district
-),
-scored AS (
-    SELECT l.*,
-           dm.median_price_per_sqm AS district_median_price_per_sqm,
-           ROUND(((1 - l.price_per_sqm / dm.median_price_per_sqm) * 100)::numeric, 2)
-               AS discount_pct
-    FROM latest l
-    JOIN district_medians dm USING (district)
-)
+# $1 is_mock, $2 districts — price points for the analyst's benchmarks
+_LATEST_POINTS_SQL: str = f"""
+WITH {_latest_listings_cte(1)}
+SELECT listing_id, district, price_per_sqm, is_price_outlier
+FROM latest WHERE district = ANY($2::text[])
 """
-    )
 
-
-# $1 threshold, $2 severities, $3 is_mock
+# $1 severities, $2 is_mock
 _KPI_SQL: str = f"""
-WITH {_scored_listings_cte(3)}
+WITH {_latest_listings_cte(2)}
 SELECT
-    (SELECT COUNT(*) FROM scored) AS total_listings,
-    (SELECT COUNT(DISTINCT district) FROM scored) AS districts_covered,
-    (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_sqm) FROM scored)
-        AS median_price_per_sqm,
-    (SELECT COUNT(*) FROM scored
-        WHERE discount_pct >= $1::double precision AND NOT is_price_outlier)
-        AS undervalued_count,
     (SELECT COUNT(*) FROM compliance_flags cf
-        JOIN scored s ON s.listing_id = cf.listing_id AND s.run_id = cf.run_id
-        WHERE cf.severity = ANY($2::text[]) AND {_ACTIVE_FLAG}) AS high_risk_flag_count,
+        JOIN latest s ON s.listing_id = cf.listing_id AND s.run_id = cf.run_id
+        WHERE cf.severity = ANY($1::text[]) AND {_ACTIVE_FLAG}) AS high_risk_flag_count,
     (SELECT MAX(completed_at) FROM analysis_runs
-        WHERE status = 'completed' AND {_mode_filter("use_mock_data", 3)})
+        WHERE status = 'completed' AND {_mode_filter("use_mock_data", 2)})
         AS last_run_at
 """
 
@@ -164,49 +145,14 @@ GROUP BY district, bucket
 ORDER BY district, bucket
 """
 
-# $1 district, $2 property_type, $3 min discount, $4 is_mock, $5 exclude outliers
-# (page adds $6 limit, $7 offset)
-_LISTINGS_FILTERED_CTE: str = (
-    _scored_listings_cte(4)
-    + """,
-filtered AS (
-    SELECT * FROM scored
-    WHERE ($1::text IS NULL OR district = $1::text)
-      AND ($2::text IS NULL OR property_type = $2::text)
-      AND ($3::double precision IS NULL OR discount_pct >= $3::double precision)
-      AND (NOT $5::boolean OR NOT is_price_outlier)
-)
-"""
-)
-
-_LISTINGS_COUNT_SQL: str = f"WITH {_LISTINGS_FILTERED_CTE} SELECT COUNT(*) FROM filtered"
-
-_LISTINGS_PAGE_SQL: str = f"""
-WITH {_LISTINGS_FILTERED_CTE}
-SELECT f.*, fl.compliance_flags
-FROM filtered f
-LEFT JOIN LATERAL (
-    SELECT COALESCE(
-        json_agg(
-            json_build_object(
-                'flag_type', cf.flag_type,
-                'severity', cf.severity,
-                'description', cf.description
-            ) ORDER BY cf.id
-        ),
-        '[]'::json
-    ) AS compliance_flags
-    FROM compliance_flags cf
-    WHERE cf.listing_id = f.listing_id AND cf.run_id = f.run_id AND {_ACTIVE_FLAG}
-) fl ON TRUE
-ORDER BY f.discount_pct DESC, f.listing_id
-LIMIT $6 OFFSET $7
-"""
-
-# $1 listing_id, $2 is_mock
-_LISTING_DETAIL_SQL: str = f"""
-WITH {_scored_listings_cte(2)}
-SELECT * FROM scored WHERE listing_id = $1
+# $1 listing ids, $2 run ids (pairwise) — flags of one page of listings
+_PAGE_FLAGS_SQL: str = f"""
+SELECT cf.listing_id, cf.run_id, cf.flag_type, cf.severity, cf.description
+FROM compliance_flags cf
+JOIN unnest($1::text[], $2::text[]) AS k(listing_id, run_id)
+  ON k.listing_id = cf.listing_id AND k.run_id = cf.run_id
+WHERE {_ACTIVE_FLAG}
+ORDER BY cf.id
 """
 
 _LISTING_FLAGS_SQL: str = f"""
@@ -259,36 +205,113 @@ def _to_float(value: Any) -> float | None:
     return None if value is None else float(value)
 
 
-def _decode_flags(value: Any) -> list[dict[str, Any]]:
-    """Decode the aggregated compliance-flags JSON column.
+def row_point(row: Any) -> PricePoint:
+    """A latest-snapshot row as a valuation price point.
 
     Args:
-        value: JSON text (asyncpg's default for ``json``) or an
-            already-decoded list.
+        row: An asyncpg Record (or dict) with listing_id, district,
+            price_per_sqm and is_price_outlier.
 
     Returns:
-        A list of flag dicts; empty if the value is NULL.
+        The price point.
     """
-    if value is None:
-        return []
-    if isinstance(value, str):
-        decoded: list[dict[str, Any]] = json.loads(value)
-        return decoded
-    return list(value)
+    return PricePoint(
+        listing_id=row["listing_id"],
+        district=row["district"],
+        price_per_sqm=float(row["price_per_sqm"]),
+        is_price_outlier=bool(row.get("is_price_outlier")),
+    )
 
 
-def _listing_row_to_dict(row: Any, flags: list[dict[str, Any]]) -> dict[str, Any]:
-    """Map one scored-listing row to a plain dict with float numerics.
+ScoredRow = tuple[Any, Valuation]
+
+
+def score_rows(rows: list[Any]) -> list[ScoredRow]:
+    """Score latest snapshots with the shared benchmark and threshold.
 
     Args:
-        row: An asyncpg Record from ``_LISTINGS_PAGE_SQL`` or
-            ``_LISTING_DETAIL_SQL``.
-        flags: Compliance flags already decoded for this listing.
+        rows: Every latest snapshot of one data mode (``_LATEST_SQL``).
+
+    Returns:
+        (row, valuation) pairs in input order.
+    """
+    settings = get_settings()
+    points = [row_point(row) for row in rows]
+    benchmarks = district_benchmarks(points, settings.outlier_min_district_listings)
+    return [
+        (row, value_listing(point, benchmarks, settings.undervalued_discount))
+        for row, point in zip(rows, points, strict=True)
+    ]
+
+
+def filter_scored(
+    scored: list[ScoredRow],
+    district: str | None,
+    property_type: str | None,
+    min_discount_pct: float | None,
+    exclude_outliers: bool,
+) -> list[ScoredRow]:
+    """Apply the Explorer filters, then sort by discount (no benchmark last).
+
+    Args:
+        scored: Output of :func:`score_rows`.
+        district: Optional district filter.
+        property_type: Optional property type filter.
+        min_discount_pct: Minimum discount; listings without a benchmark
+            never pass it.
+        exclude_outliers: Leave out flagged price/m² outliers.
+
+    Returns:
+        Matching pairs, largest discount first, ties by listing id.
+    """
+
+    def keep(row: Any, value: Valuation) -> bool:
+        if district is not None and row["district"] != district:
+            return False
+        if property_type is not None and row["property_type"] != property_type:
+            return False
+        if exclude_outliers and row.get("is_price_outlier"):
+            return False
+        if min_discount_pct is None:
+            return True
+        return value.discount_pct is not None and value.discount_pct >= min_discount_pct
+
+    kept = [(row, value) for row, value in scored if keep(row, value)]
+    return sorted(
+        kept,
+        key=lambda pair: (pair[1].discount_pct is None, -(pair[1].discount_pct or 0.0), pair[0]["listing_id"]),
+    )
+
+
+def _benchmark_fields(benchmark: DistrictBenchmark | None) -> dict[str, Any]:
+    """API fields describing a listing's district benchmark.
+
+    Args:
+        benchmark: The benchmark, or None.
+
+    Returns:
+        district_median_price_per_sqm and benchmark_listing_count (None
+        when the district has too few listings).
+    """
+    if benchmark is None:
+        return {"district_median_price_per_sqm": None, "benchmark_listing_count": None}
+    return {
+        "district_median_price_per_sqm": benchmark.median_price_per_sqm,
+        "benchmark_listing_count": benchmark.listing_count,
+    }
+
+
+def _listing_row_to_dict(row: Any, value: Valuation, flags: list[dict[str, Any]]) -> dict[str, Any]:
+    """Map one latest snapshot and its valuation to a plain dict.
+
+    Args:
+        row: An asyncpg Record from ``_LATEST_SQL``.
+        value: The listing's valuation (shared quant_tools rules).
+        flags: Compliance flags for this listing's snapshot.
 
     Returns:
         A dict ready for ``AnalyticsListing.model_validate``.
     """
-    discount = _to_float(row["discount_pct"]) or 0.0
     return {
         "listing_id": row["listing_id"],
         "run_id": row["run_id"],
@@ -301,10 +324,10 @@ def _listing_row_to_dict(row: Any, flags: list[dict[str, Any]]) -> dict[str, Any
         "property_type": row["property_type"],
         "is_waqf": bool(row["is_waqf"]),
         "ad_licence_number": row.get("ad_licence_number"),
-        "district_median_price_per_sqm": float(row["district_median_price_per_sqm"]),
-        "discount_vs_district_median_pct": discount,
+        **_benchmark_fields(value.benchmark),
+        "discount_vs_district_median_pct": value.discount_pct,
         # A flagged price/m² outlier is "suspect — verify", never an opportunity.
-        "is_undervalued": discount >= UNDERVALUED_DISCOUNT_PCT and not row.get("is_price_outlier"),
+        "is_undervalued": value.is_undervalued,
         "is_price_outlier": bool(row.get("is_price_outlier")),
         "outlier_reason": row.get("outlier_reason"),
         "normalized_at": row["normalized_at"],
@@ -364,19 +387,53 @@ class AnalyticsRepository:
         Raises:
             DataLayerError: If the query fails.
         """
-        rows = await self._fetch(
-            "get_kpis", _KPI_SQL, UNDERVALUED_DISCOUNT_PCT, HIGH_RISK_SEVERITIES, is_mock
-        )
+        scored = await self._scored(is_mock)
+        rows = await self._fetch("get_kpis", _KPI_SQL, HIGH_RISK_SEVERITIES, is_mock)
         row = rows[0]
         last_run_at: datetime | None = row["last_run_at"]
+        prices = [float(item["price_per_sqm"]) for item, _ in scored]
         return {
-            "total_listings": int(row["total_listings"]),
-            "districts_covered": int(row["districts_covered"]),
-            "median_price_per_sqm": _to_float(row["median_price_per_sqm"]),
-            "undervalued_count": int(row["undervalued_count"]),
+            "total_listings": len(scored),
+            "districts_covered": len({item["district"] for item, _ in scored}),
+            "median_price_per_sqm": statistics.median(prices) if prices else None,
+            "undervalued_count": sum(value.is_undervalued for _, value in scored),
             "high_risk_flag_count": int(row["high_risk_flag_count"]),
             "last_run_at": last_run_at,
         }
+
+    async def _scored(self, is_mock: bool | None) -> list[ScoredRow]:
+        """Every latest snapshot of a data mode, scored (shared valuation).
+
+        Args:
+            is_mock: Data mode filter (False live, True demo, None all).
+
+        Returns:
+            (row, valuation) pairs.
+
+        Raises:
+            DataLayerError: If the query fails.
+        """
+        return score_rows(await self._fetch("get_latest_listings", _LATEST_SQL, is_mock))
+
+    async def get_latest_price_points(
+        self, districts: list[str], is_mock: bool | None
+    ) -> list[PricePoint]:
+        """Latest stored price point per listing, for the analyst's benchmarks.
+
+        Same snapshot rule and filters as every dashboard query.
+
+        Args:
+            districts: Districts to load.
+            is_mock: Data mode filter (False live, True demo, None all).
+
+        Returns:
+            One point per stored listing in those districts.
+
+        Raises:
+            DataLayerError: If the query fails.
+        """
+        rows = await self._fetch("get_latest_price_points", _LATEST_POINTS_SQL, is_mock, districts)
+        return [row_point(row) for row in rows]
 
     async def get_price_heatmap(self, is_mock: bool | None = False) -> list[dict[str, Any]]:
         """Median price/m² and listing count per (district, property_type).
@@ -486,21 +543,32 @@ class AnalyticsRepository:
 
         Returns:
             ``{"total": int, "items": [listing dicts]}`` sorted by
-            discount descending.
+            discount descending (listings without a benchmark last).
 
         Raises:
             DataLayerError: If either query fails.
         """
-        filters = (district, property_type, min_discount_pct, is_mock, exclude_outliers)
-        count_rows = await self._fetch("count_scored_listings", _LISTINGS_COUNT_SQL, *filters)
-        total = int(count_rows[0][0])
-        if total == 0 or offset >= total:
-            return {"total": total, "items": []}
-        rows = await self._fetch(
-            "get_scored_listings", _LISTINGS_PAGE_SQL, *filters, limit, offset
+        scored = await self._scored(is_mock)
+        matched = filter_scored(scored, district, property_type, min_discount_pct, exclude_outliers)
+        page = matched[offset : offset + limit]
+        if not page:
+            return {"total": len(matched), "items": []}
+        flag_rows = await self._fetch(
+            "get_page_flags",
+            _PAGE_FLAGS_SQL,
+            [row["listing_id"] for row, _ in page],
+            [row["run_id"] for row, _ in page],
         )
-        items = [_listing_row_to_dict(row, _decode_flags(row["compliance_flags"])) for row in rows]
-        return {"total": total, "items": items}
+        flags: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for flag in flag_rows:
+            flags.setdefault((flag["listing_id"], flag["run_id"]), []).append(
+                {"flag_type": flag["flag_type"], "severity": flag["severity"], "description": flag["description"]}
+            )
+        items = [
+            _listing_row_to_dict(row, value, flags.get((row["listing_id"], row["run_id"]), []))
+            for row, value in page
+        ]
+        return {"total": len(matched), "items": items}
 
     async def get_listing_detail(
         self, listing_id: str, is_mock: bool | None = False
@@ -519,10 +587,10 @@ class AnalyticsRepository:
         Raises:
             DataLayerError: If either query fails.
         """
-        rows = await self._fetch("get_listing_detail", _LISTING_DETAIL_SQL, listing_id, is_mock)
-        if not rows:
+        match = [(row, value) for row, value in await self._scored(is_mock) if row["listing_id"] == listing_id]
+        if not match:
             return None
-        row = rows[0]
+        row, value = match[0]
         flag_rows = await self._fetch(
             "get_listing_flags", _LISTING_FLAGS_SQL, listing_id, row["run_id"]
         )
@@ -536,7 +604,7 @@ class AnalyticsRepository:
             }
             for flag in flag_rows
         ]
-        return _listing_row_to_dict(row, flags)
+        return _listing_row_to_dict(row, value, flags)
 
     async def get_meta(self, is_mock: bool | None = False) -> dict[str, list[dict[str, Any]]]:
         """Filter options: districts and property types with listing counts.

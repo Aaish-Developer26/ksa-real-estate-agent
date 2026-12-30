@@ -5,9 +5,12 @@ Pure deterministic Python using numpy/scipy. No LLM calls. No I/O.
 
 from __future__ import annotations
 
+import statistics
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict
 from scipy import stats
 
 
@@ -168,3 +171,142 @@ def rank_investment_opportunities(
 
     opportunities.sort(key=lambda item: item["opportunity_score"], reverse=True)
     return opportunities
+
+
+# ── District valuation (6E.3e) ──────────────────────────────────────────
+# The ONE definition of a district benchmark and of "undervalued", shared by
+# the analyst, the report and the analytics API so their numbers match.
+
+
+class PricePoint(BaseModel):
+    """One listing's latest price/m² as seen by the valuation.
+
+    Attributes:
+        listing_id: Listing identifier (the latest snapshot wins).
+        district: Canonical district name.
+        price_per_sqm: Price per m² (SAR).
+        is_price_outlier: Flagged as a robust price/m² outlier.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    listing_id: str
+    district: str
+    price_per_sqm: float
+    is_price_outlier: bool = False
+
+
+class DistrictBenchmark(BaseModel):
+    """A district's price benchmark.
+
+    Attributes:
+        median_price_per_sqm: Median price/m² of the listings used.
+        listing_count: How many listings the median uses (non-outliers).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    median_price_per_sqm: float
+    listing_count: int
+
+
+class Valuation(BaseModel):
+    """One listing scored against its district benchmark.
+
+    Attributes:
+        benchmark: The district benchmark, or None if the district has
+            too few listings for one.
+        discount_pct: Percent below the benchmark (negative = above), or
+            None without a benchmark.
+        is_undervalued: Discount at or above the threshold, with a
+            benchmark, and not a flagged outlier.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    benchmark: DistrictBenchmark | None
+    discount_pct: float | None
+    is_undervalued: bool
+
+
+def latest_points(stored: Iterable[PricePoint], current: Iterable[PricePoint]) -> list[PricePoint]:
+    """Merge stored latest snapshots with a run's listings (the run wins).
+
+    This is exactly the set the dashboard sees once the run is saved.
+
+    Args:
+        stored: Latest stored snapshot per listing.
+        current: The current run's listings.
+
+    Returns:
+        One point per listing id, sorted by listing id.
+    """
+    merged = {point.listing_id: point for point in stored}
+    merged.update({point.listing_id: point for point in current})
+    return [merged[key] for key in sorted(merged)]
+
+
+def district_benchmarks(points: Iterable[PricePoint], min_listings: int) -> dict[str, DistrictBenchmark]:
+    """Median price/m² per district over its valid, non-outlier listings.
+
+    Args:
+        points: Latest price point per listing (one data mode only).
+        min_listings: Non-outlier listings a district needs for a benchmark
+            (``OUTLIER_MIN_DISTRICT_LISTINGS``).
+
+    Returns:
+        District → benchmark, sorted by district; districts with fewer
+        than ``min_listings`` usable listings are left out.
+    """
+    by_district: dict[str, list[float]] = {}
+    for point in points:
+        if point.is_price_outlier or not point.district or point.price_per_sqm <= 0:
+            continue
+        by_district.setdefault(point.district, []).append(float(point.price_per_sqm))
+    return {
+        district: DistrictBenchmark(
+            median_price_per_sqm=round(statistics.median(sorted(values)), 2),
+            listing_count=len(values),
+        )
+        for district, values in sorted(by_district.items())
+        if len(values) >= min_listings
+    }
+
+
+def value_listing(
+    point: PricePoint, benchmarks: dict[str, DistrictBenchmark], min_discount_pct: float
+) -> Valuation:
+    """Score one listing against its district benchmark.
+
+    Args:
+        point: The listing's price point.
+        benchmarks: Output of :func:`district_benchmarks`.
+        min_discount_pct: ``UNDERVALUED_DISCOUNT`` (percent).
+
+    Returns:
+        The listing's valuation. An outlier is never undervalued.
+    """
+    benchmark = benchmarks.get(point.district)
+    if benchmark is None:
+        return Valuation(benchmark=None, discount_pct=None, is_undervalued=False)
+    discount = compute_undervalue_discount(point.price_per_sqm, benchmark.median_price_per_sqm)
+    undervalued = discount >= min_discount_pct and not point.is_price_outlier
+    return Valuation(benchmark=benchmark, discount_pct=discount, is_undervalued=undervalued)
+
+
+def undervalued_ids(
+    points: Iterable[PricePoint], benchmarks: dict[str, DistrictBenchmark], min_discount_pct: float
+) -> list[str]:
+    """Undervalued listing ids, largest discount first (ties by id).
+
+    Args:
+        points: Listings to check (e.g. the current run's).
+        benchmarks: Output of :func:`district_benchmarks`.
+        min_discount_pct: ``UNDERVALUED_DISCOUNT`` (percent).
+
+    Returns:
+        Listing ids, deterministic order.
+    """
+    scored = [(point, value_listing(point, benchmarks, min_discount_pct)) for point in points]
+    chosen = [(point.listing_id, value.discount_pct or 0.0) for point, value in scored if value.is_undervalued]
+    return [listing_id for listing_id, _ in sorted(chosen, key=lambda item: (-item[1], item[0]))]

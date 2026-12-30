@@ -21,28 +21,45 @@ def _pool(*fetch_results: list[Any]) -> MagicMock:
     return pool
 
 
-async def test_get_kpis_empty_db_returns_zeros_and_nulls() -> None:
-    row = {
-        "total_listings": 0, "districts_covered": 0, "median_price_per_sqm": None,
-        "undervalued_count": 0, "high_risk_flag_count": 0, "last_run_at": None,
+def _latest_row(listing_id: str, price_per_sqm: float, **overrides: Any) -> dict[str, Any]:
+    """One row of ``_LATEST_SQL`` (latest snapshot, not yet scored)."""
+    row: dict[str, Any] = {
+        "listing_id": listing_id, "run_id": "run-9", "title_en": "Villa", "source_url": None,
+        "price_sar": Decimal("2000000.00"), "area_sqm": Decimal("300.00"),
+        "price_per_sqm": Decimal(str(price_per_sqm)), "district": "Olaya", "property_type": "villa",
+        "is_waqf": False, "ad_licence_number": None, "is_price_outlier": False, "outlier_reason": None,
+        "normalized_at": datetime(2026, 11, 1, tzinfo=timezone.utc),
     }
-    with patch(POOL_PATH, return_value=_pool([row])):
+    row.update(overrides)
+    return row
+
+
+# Five Olaya listings → median 10,000 (L5 at 7,000 is 30% below).
+OLAYA = [
+    _latest_row("L1", 9_000), _latest_row("L2", 10_000), _latest_row("L3", 10_000),
+    _latest_row("L4", 11_000), _latest_row("L5", 7_000),
+]
+KPI_ROW = {"high_risk_flag_count": 0, "last_run_at": None}
+
+
+async def test_get_kpis_empty_db_returns_zeros_and_nulls() -> None:
+    with patch(POOL_PATH, return_value=_pool([], [KPI_ROW])):
         kpis = await AnalyticsRepository().get_kpis()
     assert kpis["total_listings"] == 0
     assert kpis["median_price_per_sqm"] is None
+    assert kpis["undervalued_count"] == 0
 
 
-async def test_get_kpis_passes_threshold_and_severities() -> None:
-    row = {
-        "total_listings": 5, "districts_covered": 2, "median_price_per_sqm": 7100.5,
-        "undervalued_count": 1, "high_risk_flag_count": 3,
-        "last_run_at": datetime(2026, 11, 1, tzinfo=timezone.utc),
-    }
-    pool = _pool([row])
+async def test_get_kpis_scores_in_python_and_passes_severities() -> None:
+    row = {"high_risk_flag_count": 3, "last_run_at": datetime(2026, 11, 1, tzinfo=timezone.utc)}
+    pool = _pool(OLAYA, [row])
     with patch(POOL_PATH, return_value=pool):
         kpis = await AnalyticsRepository().get_kpis()
-    assert kpis["median_price_per_sqm"] == 7100.5
-    assert pool.fetch.call_args.args[1:] == (20.0, ["high", "critical"], False)
+    assert kpis["total_listings"] == 5
+    assert kpis["median_price_per_sqm"] == 10_000
+    assert kpis["undervalued_count"] == 1
+    assert kpis["high_risk_flag_count"] == 3
+    assert pool.fetch.call_args.args[1:] == (["high", "critical"], False)
 
 
 async def test_get_price_history_passes_bucket_days_district() -> None:
@@ -55,35 +72,61 @@ async def test_get_price_history_passes_bucket_days_district() -> None:
     assert points[0]["sample_count"] == 3
 
 
-async def test_get_scored_listings_empty_skips_page_query() -> None:
-    pool = _pool([[0]])
+async def test_get_scored_listings_empty_skips_flag_query() -> None:
+    pool = _pool([])
     with patch(POOL_PATH, return_value=pool):
         page = await AnalyticsRepository().get_scored_listings(None, None, None, 50, 0)
     assert page == {"total": 0, "items": []}
     assert pool.fetch.await_count == 1
 
 
-async def test_get_scored_listings_maps_decimals_and_flags_json() -> None:
-    row = {
-        "listing_id": "RYD-1", "run_id": "run-1", "title_en": "Villa", "source_url": None,
-        "price_sar": Decimal("2000000.00"), "area_sqm": Decimal("300.00"),
-        "price_per_sqm": Decimal("6666.67"), "district": "Olaya", "property_type": "villa",
-        "rera_number": None, "is_waqf": True, "is_foreign_ownership_restricted": False,
-        "district_median_price_per_sqm": 8000.0, "discount_pct": Decimal("16.67"),
-        "normalized_at": None,
-        "compliance_flags": '[{"flag_type": "waqf", "severity": "critical", "description": null}]',
-    }
-    pool = _pool([[1]], [row])
+async def test_get_scored_listings_uses_shared_median_benchmark_and_flags() -> None:
+    flags = [{"listing_id": "L5", "run_id": "run-9", "flag_type": "waqf_property",
+              "severity": "critical", "description": None}]
+    pool = _pool(OLAYA, flags)
     with patch(POOL_PATH, return_value=pool):
         page = await AnalyticsRepository().get_scored_listings("Olaya", None, 10.0, 50, 0)
-    item = page["items"][0]
-    assert page["total"] == 1
-    assert item["price_per_sqm"] == 6666.67
-    assert item["discount_vs_district_median_pct"] == 16.67
-    assert item["is_undervalued"] is False
-    assert item["compliance_flags"][0]["severity"] == "critical"
-    # district, type, min discount, is_mock, exclude_outliers, limit, offset
-    assert pool.fetch.call_args.args[1:] == ("Olaya", None, 10.0, False, False, 50, 0)
+    assert page["total"] == 2  # L5 (30%) and L1 (10%)
+    first = page["items"][0]
+    assert first["listing_id"] == "L5"
+    assert first["district_median_price_per_sqm"] == 10_000
+    assert first["benchmark_listing_count"] == 5
+    assert first["discount_vs_district_median_pct"] == 30.0
+    assert first["is_undervalued"] is True
+    assert first["compliance_flags"][0]["severity"] == "critical"
+    assert page["items"][1]["compliance_flags"] == []
+    assert pool.fetch.call_args.args[1:] == (["L5", "L1"], ["run-9", "run-9"])
+
+
+async def test_outliers_are_left_out_of_the_benchmark_and_never_undervalued() -> None:
+    rows = [*OLAYA, _latest_row("OUT", 1_000, is_price_outlier=True, outlier_reason="x")]
+    with patch(POOL_PATH, return_value=_pool(rows, [])):
+        page = await AnalyticsRepository().get_scored_listings(None, None, None, 50, 0)
+    by_id = {item["listing_id"]: item for item in page["items"]}
+    assert by_id["OUT"]["district_median_price_per_sqm"] == 10_000  # median of the 5 others
+    assert by_id["OUT"]["benchmark_listing_count"] == 5
+    assert by_id["OUT"]["is_undervalued"] is False
+
+
+async def test_thin_district_has_no_benchmark_and_sorts_last() -> None:
+    rows = [*OLAYA, _latest_row("THIN", 1_000, district="Al_Malqa")]
+    with patch(POOL_PATH, return_value=_pool(rows, [])):
+        page = await AnalyticsRepository().get_scored_listings(None, None, None, 50, 0)
+    last = page["items"][-1]
+    assert last["listing_id"] == "THIN"
+    assert last["district_median_price_per_sqm"] is None
+    assert last["discount_vs_district_median_pct"] is None
+    assert last["is_undervalued"] is False
+    with patch(POOL_PATH, return_value=_pool(rows, [])):
+        filtered = await AnalyticsRepository().get_scored_listings(None, None, 0.0, 50, 0)
+    assert "THIN" not in [item["listing_id"] for item in filtered["items"]]
+
+
+async def test_listing_page_offset_and_limit_apply_after_sorting() -> None:
+    with patch(POOL_PATH, return_value=_pool(OLAYA, [])):
+        page = await AnalyticsRepository().get_scored_listings(None, None, None, 2, 1)
+    assert page["total"] == 5
+    assert [item["listing_id"] for item in page["items"]] == ["L1", "L2"]
 
 
 async def test_query_failure_raises_data_layer_error() -> None:
@@ -98,19 +141,6 @@ async def test_uninitialized_pool_raises_data_layer_error() -> None:
         DataLayerError, match="not initialized"
     ):
         await AnalyticsRepository().get_price_heatmap()
-
-
-def _scored_row(**overrides: Any) -> dict[str, Any]:
-    row: dict[str, Any] = {
-        "listing_id": "RYD-1", "run_id": "run-9", "title_en": "Villa", "source_url": None,
-        "price_sar": Decimal("2000000.00"), "area_sqm": Decimal("300.00"),
-        "price_per_sqm": Decimal("6666.67"), "district": "Olaya", "property_type": "villa",
-        "rera_number": "RERA-1", "is_waqf": False, "is_foreign_ownership_restricted": False,
-        "district_median_price_per_sqm": 9000.0, "discount_pct": Decimal("25.93"),
-        "normalized_at": datetime(2026, 11, 1, tzinfo=timezone.utc),
-    }
-    row.update(overrides)
-    return row
 
 
 async def test_get_grouped_price_history_empty() -> None:
@@ -148,7 +178,7 @@ async def test_get_listing_detail_includes_flags_from_same_run() -> None:
     flagged = datetime(2026, 11, 2, tzinfo=timezone.utc)
     flags = [{"id": 11, "flag_type": "waqf", "severity": "critical", "description": None,
               "flagged_at": flagged}]
-    pool = _pool([_scored_row()], flags)
+    pool = _pool([_latest_row("RYD-1", 6_666.67), *OLAYA], flags)
     with patch(POOL_PATH, return_value=pool):
         detail = await AnalyticsRepository().get_listing_detail("RYD-1")
     assert detail is not None
@@ -196,20 +226,24 @@ async def test_data_mode_reaches_every_query_as_is_mock_param(is_mock: bool | No
         assert "::boolean IS NULL OR" in sql and "is_mock" in sql
 
 
-async def test_listing_page_query_filters_before_ranking_and_keeps_limit_offset() -> None:
-    from src.mcp_servers.postgres_server.analytics_repository import _LISTINGS_PAGE_SQL
+async def test_latest_query_keeps_the_mode_filter() -> None:
+    from src.mcp_servers.postgres_server.analytics_repository import (
+        _KPI_SQL,
+        _LATEST_SQL,
+    )
 
-    assert "LIMIT $6 OFFSET $7" in _LISTINGS_PAGE_SQL
-    assert "(NOT $5::boolean OR NOT is_price_outlier)" in _LISTINGS_PAGE_SQL
-    # The mode filter sits inside `latest`, so medians are per mode.
-    latest = _LISTINGS_PAGE_SQL.split("district_medians AS")[0]
-    assert "($4::boolean IS NULL OR cl.is_mock = $4::boolean)" in latest
+    assert "($1::boolean IS NULL OR cl.is_mock = $1::boolean)" in _LATEST_SQL
+    assert "DISTINCT ON (cl.listing_id)" in _LATEST_SQL
+    assert "($2::boolean IS NULL OR use_mock_data = $2::boolean)" in _KPI_SQL
 
 
-async def test_kpi_last_run_respects_data_mode() -> None:
-    from src.mcp_servers.postgres_server.analytics_repository import _KPI_SQL
-
-    assert "($3::boolean IS NULL OR use_mock_data = $3::boolean)" in _KPI_SQL
+async def test_latest_price_points_for_the_analyst() -> None:
+    pool = _pool([{"listing_id": "L1", "district": "Olaya", "price_per_sqm": Decimal("9000.5"),
+                   "is_price_outlier": None}])
+    with patch(POOL_PATH, return_value=pool):
+        points = await AnalyticsRepository().get_latest_price_points(["Olaya"], False)
+    assert points[0].price_per_sqm == 9000.5 and points[0].is_price_outlier is False
+    assert pool.fetch.call_args.args[1:] == (False, ["Olaya"])
 
 
 async def test_seeded_price_history_is_written_as_demo() -> None:

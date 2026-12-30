@@ -88,7 +88,7 @@ OUTPUT: Structured investment report with:
 
 ✅ District price benchmarks (SAR/m²)
 
-✅ Ranked undervalued listings (>20% below district avg)
+✅ Undervalued listings (≥ 20% below the district median, decided in code)
 
 ✅ REGA advertisement-licence reminder (licence numbers kept as text, not verified)
 
@@ -310,13 +310,11 @@ Client polls GET /analyze/{run_id} → receives report
                 ┌─────────────────┐
                 │ ANALYST AGENT   │──── error ──► ERROR NODE
                 │                 │
-                │ Tools:          │
-                │ get_price_      │
-                │ benchmarks (DB) │
-                │                 │
                 │ quant_tools.py  │
-                │ (stats, z-score │
-                │  outlier detect)│
+                │ (median bench-  │
+                │  mark, discount,│
+                │  undervalued)   │
+                │ no LLM picks    │
                 └────────┬────────┘
                          │ benchmarks, undervalued_ids
                          ▼
@@ -350,7 +348,7 @@ Client polls GET /analyze/{run_id} → receives report
 |-------|----------|-------------------|
 | Sourcing | Query formulation, result structuring | Mock data filtering by district |
 | Cleaning | Arabic→English translation, type inference | Price parsing, area conversion, plausibility drops |
-| Analyst | Investment narrative, opportunity ranking | Benchmark fallback from state (no LLM math) |
+| Analyst | optional commentary only (off by default) | median benchmark, discount and undervalued picks in `quant_tools.py` |
 | Risk | none (0 LLM calls) | `compliance_tools.py` rule evaluation, verdict |
 
 **Core Design Rule:**
@@ -441,9 +439,9 @@ KSA-Real-Estate-Agent/
 
 │   │   ├── analyst/
 
-│   │   │   ├── agent.py             # analyst_node() — benchmark + undervalue detection
+│   │   │   ├── agent.py             # analyst_node() — deterministic valuation
 
-│   │   │   └── prompts.py           # ANALYST_OUTPUT_SCHEMA + build_analyst_prompt()
+│   │   │   └── prompts.py           # optional commentary prompt
 
 │   │   └── risk/
 
@@ -957,8 +955,7 @@ Live runs use **public search-result snippets only**, via the Brave Search API.
   zone). The Explorer drawer shows "Zone: verify" and the table has no badge.
 - **Verdict wording** fits snippet data: "No automated red flags — verify
   each listing on the source page" (or the suspect/critical variants). The
-  risk agent is deterministic: **3 LLM calls per run** (cleaning 1,
-  analyst 2).
+  risk agent is deterministic (0 LLM calls).
 - **Market analysis is built in code** from the benchmarks: display names
   ("Al Malqa"), only districts with a benchmark, one sentence for the rest.
   No LLM-written district claims.
@@ -968,6 +965,27 @@ Live runs use **public search-result snippets only**, via the Brave Search API.
   `not_riyadh` instead of matching Al Nakheel.
 - Old `missing_rera`, `rera_unverified` and `foreign_ownership_restricted`
   rows in the database are filtered out of analytics, not deleted.
+
+### Deterministic valuation (Phase 6E.3e)
+
+- **One benchmark everywhere.** `quant_tools.district_benchmarks` is the
+  district benchmark: the **median** price/m² of the district's valid,
+  non-outlier listings (the latest snapshot of each, one data mode). The
+  analyst, the report, the analytics API (dashboard) and the MCP
+  `get_price_benchmarks` tool all use it, so their numbers match. The
+  analyst merges this run's listings into the stored ones, which is exactly
+  what the dashboard shows once the run is saved.
+- A district needs at least `OUTLIER_MIN_DISTRICT_LISTINGS` (default 5)
+  non-outlier listings for a benchmark; without one, the dashboard shows
+  "No benchmark" and the listing is never undervalued.
+- **"Undervalued" is decided in code**: discount vs the benchmark ≥
+  `UNDERVALUED_DISCOUNT` (default 20%), a benchmark exists, and the listing
+  is not a flagged outlier. Listed largest discount first.
+- The LLM selects nothing. `ANALYST_COMMENTARY=true` lets it write an
+  optional short commentary (one call, stored as `analysis_summary`); the
+  report never uses it. Default off: **1 LLM call per run** (cleaning).
+- The report says "median of N live listings, outliers excluded" for each
+  benchmark and shows each opportunity's discount. Same input → same report.
 
 ---
 
@@ -1021,6 +1039,7 @@ risk_faithfulness:      0.87  [PASS ≥0.75]
 | Phase 6E.3b | Real single listings from search snippets: portal URL classifier, deterministic price/area extraction, over-fetch with query budget, 0 LLM calls in sourcing | ✅ |
 | Phase 6E.3c | Data sanity: plausibility drops, robust outlier flags, calibrated risk, report fixes, per-step durations | ✅ |
 | Phase 6E.3d | Compliance accuracy: REGA licence note (no RERA), neutral ownership-zone note, snippet-appropriate verdict, deterministic market summary, Riyadh-context district matching | ✅ |
+| Phase 6E.3e | Deterministic valuation: one shared median benchmark (analyst, report, API), undervalued decided in code, LLM commentary optional | ✅ |
 | Phase 7 | Next.js dashboard upgrade, advanced analytics | 📋 |
 | Phase 8 | Live data integration (Aqar.sa, Bayut.sa) | 📋 |
 

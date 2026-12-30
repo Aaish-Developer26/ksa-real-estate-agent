@@ -82,9 +82,13 @@ export interface AnalyticsListing {
   is_waqf: boolean;
   /** Advertisement licence number as shown in the listing text — not verified (check it with REGA). */
   ad_licence_number: string | null;
-  district_median_price_per_sqm: number;
-  discount_vs_district_median_pct: number;
-  /** At least 20% below the district median and not a flagged outlier. */
+  /** District benchmark: median price/m² of its non-outlier listings; null when the district has too few. */
+  district_median_price_per_sqm: number | null;
+  /** How many listings the benchmark median uses. */
+  benchmark_listing_count: number | null;
+  /** Positive = below the median; null without a benchmark. */
+  discount_vs_district_median_pct: number | null;
+  /** At least UNDERVALUED_DISCOUNT below the district median and not a flagged outlier (decided in code). */
   is_undervalued: boolean;
   /** Price/m² is a robust outlier within its district: suspect — verify (never an opportunity). */
   is_price_outlier: boolean;

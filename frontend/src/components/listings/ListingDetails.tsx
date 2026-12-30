@@ -39,6 +39,13 @@ function ComplianceFlags({ listing }: { listing: ListingDetail }) {
   );
 }
 
+/** "SAR 10,250 (median of 6 listings)", or why there is no benchmark. */
+export function benchmarkText(listing: Pick<ListingDetail, "district_median_price_per_sqm" | "benchmark_listing_count">): string {
+  if (listing.district_median_price_per_sqm === null) return "No benchmark — too few listings in this district";
+  const count = listing.benchmark_listing_count;
+  return `${formatSar(listing.district_median_price_per_sqm)}${count === null ? "" : ` (median of ${count} listings)`}`;
+}
+
 export function ListingDetails({ listing }: { listing: ListingDetail }) {
   return (
     <div className="flex flex-col gap-6">
@@ -59,7 +66,7 @@ export function ListingDetails({ listing }: { listing: ListingDetail }) {
           <Detail label="Price">{formatSar(listing.price_sar)}</Detail>
           <Detail label="Area">{formatInteger(listing.area_sqm)} m²</Detail>
           <Detail label="Price / m²">{formatSar(listing.price_per_sqm)}</Detail>
-          <Detail label="District median / m²">{formatSar(listing.district_median_price_per_sqm)}</Detail>
+          <Detail label="District benchmark / m²">{benchmarkText(listing)}</Detail>
           <Detail label="Undervalued">{listing.is_undervalued ? "Yes" : "No"}</Detail>
           <Detail label="Price check">{listing.is_price_outlier ? "Suspect — verify" : "Within district range"}</Detail>
         </dl>

@@ -10,11 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import ValidationError
 
-from src.agents.analyst.agent import (
-    _compute_benchmarks_from_state,
-    _validate_listing_ids,
-    usable_benchmarks,
-)
+from src.agents.analyst.agent import value_run
 from src.agents.cleaning.agent import cleaning_node, sanity_limits
 from src.agents.cleaning.outliers import mark_price_outliers
 from src.agents.cleaning.triage import (
@@ -179,32 +175,23 @@ def test_districts_are_judged_separately() -> None:
 # ── Outliers are never undervalued opportunities ──────────────────────
 
 
-def test_validated_ids_exclude_flagged_outliers() -> None:
-    listings = [cleaned("A", 5_000), cleaned("B", 4_000, is_price_outlier=True, outlier_reason="x")]
-    assert _validate_listing_ids(["A", "B", "GHOST"], listings) == ["A"]
-
-
-def test_deterministic_fallback_skips_outliers_and_thin_districts() -> None:
+def test_flagged_outliers_are_never_undervalued() -> None:
     listings = [
-        *(cleaned(f"L{i}", 10_000) for i in range(4)),
+        *(cleaned(f"L{i}", 10_000) for i in range(5)),
         cleaned("CHEAP", 1_000, is_price_outlier=True, outlier_reason="x"),
-        cleaned("THIN", 1_000, district="Al_Malqa"),
     ]
-    result = _compute_benchmarks_from_state(listings)
-    assert result["undervalued_listing_ids"] == []
-    assert result["district_analysis"]["Al_Malqa"]["data_quality"] == "insufficient_data"
-    assert usable_benchmarks(result["district_analysis"]) == {"Olaya": pytest.approx(8_200.0)}
+    valuation = value_run(listings, [], 5, 20.0)
+    assert valuation.undervalued_ids == []
+    # The outlier is not part of the benchmark either.
+    assert valuation.benchmarks["Olaya"].median_price_per_sqm == 10_000
+    assert valuation.benchmarks["Olaya"].listing_count == 5
 
 
-def test_usable_benchmarks_drop_zero_missing_and_insufficient() -> None:
-    analysis = {
-        "Olaya": {"avg_price_per_sqm": 9_000, "data_quality": "sufficient"},
-        "Al_Malqa": {"avg_price_per_sqm": 15_200, "data_quality": "insufficient_data"},
-        "KAFD": {"avg_price_per_sqm": 0},
-        "Hittin": {"listing_count": 3},
-        "Bad": "n/a",
-    }
-    assert usable_benchmarks(analysis) == {"Olaya": 9_000.0}
+def test_thin_districts_get_no_benchmark_and_no_picks() -> None:
+    listings = [*(cleaned(f"L{i}", 10_000) for i in range(4)), cleaned("THIN", 1_000, district="Al_Malqa")]
+    valuation = value_run(listings, [], 5, 20.0)
+    assert valuation.benchmarks == {}
+    assert valuation.undervalued_ids == []
 
 
 # ── Cleaning node end to end ──────────────────────────────────────────
