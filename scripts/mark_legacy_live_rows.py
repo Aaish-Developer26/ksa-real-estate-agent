@@ -1,4 +1,4 @@
-"""One-off cleanup: move pre-6E.3b "live" rows out of Live mode (never deletes).
+"""One-off cleanup: move pre-6E.3b "live" rows out of Live mode, or delete them.
 
 Live mode still holds rows from runs made before portal-based sourcing
 (Phase 6E.3b): index pages stored as listings, garbage districts such as
@@ -12,13 +12,17 @@ A row is legacy when it is live (``is_mock = false``) and any of:
 * (cleaned / price history) no portal-sourced raw listing has its id.
 
 Dry run by default: the rows are listed and nothing changes. ``--apply``
-marks them ``is_mock = true`` in one transaction (moving them to Demo); rows
-are never deleted and runs are not touched. Refuses to run when
-``APP_ENV=production``.
+marks them ``is_mock = true`` in one transaction (moving them to Demo).
+``--delete --apply`` instead deletes the selected ``cleaned_listings`` and
+``price_history`` rows in one transaction (rolled back on any error);
+``raw_listings`` is never deleted from. Runs are never touched. Refuses to
+run when ``APP_ENV=production``.
 
 Usage:
-    poetry run python -m scripts.mark_legacy_live_rows            # dry run
-    poetry run python -m scripts.mark_legacy_live_rows --apply    # after a pg_dump backup
+    poetry run python -m scripts.mark_legacy_live_rows                     # dry run (mark)
+    poetry run python -m scripts.mark_legacy_live_rows --apply             # mark is_mock = true
+    poetry run python -m scripts.mark_legacy_live_rows --delete            # dry run (delete)
+    poetry run python -m scripts.mark_legacy_live_rows --delete --apply    # delete; take a pg_dump first
 """
 
 from __future__ import annotations
@@ -79,6 +83,13 @@ ORDER BY p.id
 APPLY_SQL: dict[str, str] = {
     table: f"UPDATE {table} SET is_mock = TRUE WHERE is_mock = FALSE AND id = ANY($1::int[])"
     for table in LEGACY_SQL
+}
+
+# --delete removes only derived rows; raw_listings (the sourced evidence) stays.
+DELETE_TABLES: tuple[str, ...] = ("cleaned_listings", "price_history")
+
+DELETE_SQL: dict[str, str] = {
+    table: f"DELETE FROM {table} WHERE is_mock = FALSE AND id = ANY($1::int[])" for table in DELETE_TABLES
 }
 
 
@@ -145,11 +156,78 @@ async def apply_marks(pool: Any, rows: dict[str, list[Any]]) -> dict[str, str]:
     return results
 
 
-async def run(apply: bool) -> dict[str, list[Any]]:
-    """Find, list and (with ``apply``) mark legacy live rows.
+def _affected(status: str) -> int:
+    """Row count from an asyncpg status such as "DELETE 9".
 
     Args:
-        apply: Mark the rows; False = dry run.
+        status: Command status returned by ``execute``.
+
+    Returns:
+        The number of affected rows (0 if the status has no count).
+    """
+    last = status.rsplit(" ", 1)[-1]
+    return int(last) if last.isdigit() else 0
+
+
+async def delete_rows(pool: Any, rows: dict[str, list[Any]]) -> dict[str, int]:
+    """Delete the selected cleaned_listings and price_history rows in one transaction.
+
+    raw_listings is never deleted from. If any statement fails, the
+    transaction rolls back and nothing is deleted.
+
+    Args:
+        pool: asyncpg pool.
+        rows: table → legacy rows.
+
+    Returns:
+        table → rows deleted.
+
+    Raises:
+        Exception: Re-raised after logging when a delete fails (rolled back).
+    """
+    deleted: dict[str, int] = {}
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            for table in DELETE_TABLES:
+                ids = [int(row["id"]) for row in rows.get(table, [])]
+                deleted[table] = _affected(await conn.execute(DELETE_SQL[table], ids))
+    except Exception:
+        logger.error("Delete failed — transaction rolled back, nothing was deleted", exc_info=True)
+        raise
+    return deleted
+
+
+async def _act(pool: Any, rows: dict[str, list[Any]], apply: bool, delete: bool) -> None:
+    """Apply the chosen action, or explain the dry run.
+
+    Args:
+        pool: asyncpg pool.
+        rows: table → legacy rows.
+        apply: Change the database; False = dry run.
+        delete: Delete instead of marking is_mock = true.
+    """
+    if not apply:
+        action = f"--delete would delete the {' and '.join(DELETE_TABLES)} rows above" if delete else (
+            "--apply would mark the rows above is_mock = true")
+        logger.info("DRY RUN — nothing changed (%s; raw_listings untouched by --delete).", action)
+        return
+    if not any(rows.values()):
+        logger.info("Nothing to change")
+        return
+    if delete:
+        deleted = await delete_rows(pool, rows)
+        logger.info("Deleted: %s (raw_listings untouched)", ", ".join(f"{t} {n}" for t, n in deleted.items()))
+    else:
+        logger.info("Applied: %s", await apply_marks(pool, rows))
+
+
+async def run(apply: bool, delete: bool = False) -> dict[str, list[Any]]:
+    """Find, list and (with ``apply``) mark or delete legacy live rows.
+
+    Args:
+        apply: Change the database; False = dry run.
+        delete: Delete cleaned_listings / price_history rows instead of
+            marking every table's rows is_mock = true.
 
     Returns:
         table → legacy rows found.
@@ -162,10 +240,7 @@ async def run(apply: bool) -> dict[str, list[Any]]:
         if cutoff is None:
             logger.warning("No portal-based live run found — nothing is treated as legacy")
         log_rows(cutoff, rows)
-        if not apply:
-            logger.info("DRY RUN — nothing changed. Re-run with --apply (after a pg_dump backup).")
-        elif any(rows.values()):
-            logger.info("Applied: %s", await apply_marks(pool, rows))
+        await _act(pool, rows, apply, delete)
         return rows
     finally:
         await close_pool()
@@ -174,10 +249,14 @@ async def run(apply: bool) -> dict[str, list[Any]]:
 def main() -> None:
     """CLI entry point."""
     parser = argparse.ArgumentParser(description="Move pre-6E.3b live rows to demo (is_mock = true).")
-    parser.add_argument("--apply", action="store_true", help="mark the rows (default: dry run)")
+    parser.add_argument("--apply", action="store_true", help="change the database (default: dry run)")
+    parser.add_argument(
+        "--delete", action="store_true",
+        help="delete cleaned_listings and price_history rows instead of marking them (raw_listings untouched)",
+    )
     args = parser.parse_args()
     setup_logging("INFO")
-    asyncio.run(run(apply=args.apply))
+    asyncio.run(run(apply=args.apply, delete=args.delete))
 
 
 if __name__ == "__main__":

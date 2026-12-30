@@ -50,17 +50,26 @@ def test_compliance_flag_severity_values() -> None:
     """Valid Literal severity values are accepted; an invalid value raises ValidationError."""
     flag = ComplianceFlag(
         listing_id="RYD-0001",
-        flag_type="missing_rera",
+        flag_type="price_outlier",
         severity="high",
-        description="RERA number missing",
+        description="Suspect — verify",
         flagged_at="2026-06-01T12:00:00+00:00",
     )
     assert flag.severity == "high"
 
+    with pytest.raises(ValidationError):  # retired in 6E.3d (RERA is not the Saudi regulator)
+        ComplianceFlag(
+            listing_id="RYD-0001",
+            flag_type="missing_rera",  # type: ignore[arg-type]
+            severity="high",
+            description="retired",
+            flagged_at="2026-06-01T12:00:00+00:00",
+        )
+
     with pytest.raises(ValidationError):
         ComplianceFlag(
             listing_id="RYD-0001",
-            flag_type="missing_rera",
+            flag_type="price_outlier",
             severity="extreme",  # type: ignore[arg-type]
             description="invalid severity",
             flagged_at="2026-06-01T12:00:00+00:00",

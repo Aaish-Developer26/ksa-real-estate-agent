@@ -67,6 +67,8 @@ def _usability(url: PortalUrl, fields: ExtractedFields, scope: list[str]) -> Sou
         return "missing_price"
     if fields.area_sqm is None:
         return "sqft_suspect" if fields.area_issue == "sqft_suspect" else "missing_area"
+    if fields.place_issue == "not_riyadh":
+        return "not_riyadh"
     if fields.district is None:
         return "unknown_district"
     if fields.district not in scope:
@@ -100,6 +102,7 @@ def build_raw_listing(hit: dict[str, str], url: PortalUrl, fields: ExtractedFiel
         price_source=fields.price_source,
         area_source=fields.area_source,
         area_issue=fields.area_issue,
+        ad_licence_number=fields.ad_licence_number,
     )
 
 

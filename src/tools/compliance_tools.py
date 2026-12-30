@@ -3,32 +3,27 @@
 Pure deterministic Python. No LLM calls. No I/O. All inputs are
 primitive Python types (or cleaned listings, for the run-level helpers).
 
-Severity is calibrated to evidence:
+Flags are raised only on evidence in the data:
 
-* A missing RERA number on a listing sourced from a search snippet means
-  only that the snippet did not show one: ``rera_unverified`` (low). It is
-  raised to high only when the listing also carries a real signal (price
-  outlier, duplicate listing). Demo / dataset listings keep ``missing_rera``
-  (high), because there the field is authoritative.
-* Foreign-ownership restriction is a per-listing flag only when it tells
-  listings apart (some in approved zones, some not). When it applies to every
-  listing of a run it is a market-level note, not a listing risk.
+* Waqf (critical), commercial VAT (low), statistical price outliers and
+  duplicate listings (medium, "suspect — verify").
+* Advertisement licences (REGA) are not visible in search snippets, so no
+  per-listing licence flag is raised; the report carries one run-level note
+  telling the reader to verify each listing with REGA's licence inquiry.
+* Non-Saudi ownership zones are a market-level note (see
+  ``src.core.ownership_zones``); no district is ever claimed to be inside or
+  outside a zone.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any
 
 from src.core.state import CleanedListing
 
-FOREIGN_OWNERSHIP_APPROVED_ZONES: set[str] = {"KAFD", "Diplomatic_Quarter", "DQ"}
-
 COMMERCIAL_PROPERTY_TYPES: set[str] = {"commercial"}
-
-ForeignScope = Literal["none", "some", "all"]
-
 
 def _now_iso() -> str:
     """Return the current UTC timestamp as an ISO 8601 string."""
@@ -56,37 +51,6 @@ def _flag(listing_id: str, flag_type: str, severity: str, description: str) -> d
     }
 
 
-def check_rera_compliance(
-    listing_id: str,
-    rera_number: str | None,
-    from_snippet: bool = False,
-    signals: Sequence[str] = (),
-) -> dict[str, Any] | None:
-    """Check RERA registration, calibrated to how much the data can tell.
-
-    Args:
-        listing_id: The listing being checked.
-        rera_number: The listing's RERA registration number, if any.
-        from_snippet: The listing was built from a search-result snippet,
-            which rarely shows a RERA number.
-        signals: Real risk signals on the listing (e.g. "price outlier"),
-            which raise an unverified RERA to high severity.
-
-    Returns:
-        None when a RERA number is present; otherwise ``rera_unverified``
-        (low, or high with signals) for snippet listings, or
-        ``missing_rera`` (high) for dataset listings.
-    """
-    if rera_number:
-        return None
-    if not from_snippet:
-        return _flag(listing_id, "missing_rera", "high", "Listing is missing a RERA registration number.")
-    description = "No RERA number in the search snippet — registration unverified."
-    if signals:
-        description += f" Raised because of: {', '.join(signals)}."
-    return _flag(listing_id, "rera_unverified", "high" if signals else "low", description)
-
-
 def check_waqf_status(
     listing_id: str,
     is_waqf: bool,
@@ -109,36 +73,6 @@ def check_waqf_status(
         "waqf_property",
         "critical",
         "Listing is a Waqf (Islamic endowment) property and cannot be legally sold or transferred.",
-    )
-
-
-def check_foreign_ownership(
-    listing_id: str,
-    district: str | None,
-    is_foreign_ownership_restricted: bool,
-) -> dict[str, Any] | None:
-    """Flag a listing in a zone restricted to foreign buyers.
-
-    Only used when the restriction differs between the run's listings (see
-    ``foreign_ownership_scope``); a buyer-eligibility matter, so medium.
-
-    Args:
-        listing_id: The listing being checked.
-        district: Standardized district name.
-        is_foreign_ownership_restricted: Whether this listing's class is
-            restricted for foreign ownership.
-
-    Returns:
-        A medium severity flag if the district is not an approved zone and
-        the restriction applies, else None.
-    """
-    if not is_foreign_ownership_restricted or district in FOREIGN_OWNERSHIP_APPROVED_ZONES:
-        return None
-    return _flag(
-        listing_id,
-        "foreign_ownership_restricted",
-        "medium",
-        f"District '{district}' is not an approved zone for foreign ownership.",
     )
 
 
@@ -219,96 +153,30 @@ def find_duplicates(listings: Sequence[CleanedListing]) -> dict[str, str]:
     return duplicates
 
 
-def is_restricted(district: str | None, is_foreign_ownership_restricted: bool) -> bool:
-    """Does the foreign-ownership restriction apply to a listing?
-
-    Args:
-        district: Standardized district name.
-        is_foreign_ownership_restricted: The listing's restriction flag.
-
-    Returns:
-        True if restricted and outside the approved zones.
-    """
-    return is_foreign_ownership_restricted and district not in FOREIGN_OWNERSHIP_APPROVED_ZONES
-
-
-def foreign_ownership_scope(listings: Sequence[CleanedListing]) -> ForeignScope:
-    """How many of a run's listings the foreign-ownership restriction covers.
-
-    Args:
-        listings: Cleaned listings of one run.
-
-    Returns:
-        "none", "some" or "all".
-    """
-    restricted = sum(is_restricted(item.district, item.is_foreign_ownership_restricted) for item in listings)
-    if restricted == 0:
-        return "none"
-    return "all" if restricted == len(listings) else "some"
-
-
-def foreign_ownership_note(listings: Sequence[CleanedListing]) -> str:
-    """Market-level note used when the restriction covers every listing.
-
-    Args:
-        listings: Cleaned listings of one run.
-
-    Returns:
-        The note text.
-    """
-    districts = sorted({item.district.replace("_", " ") for item in listings})
-    zones = ", ".join(sorted(zone.replace("_", " ") for zone in FOREIGN_OWNERSHIP_APPROVED_ZONES))
-    return (
-        f"Foreign ownership: none of the analysed districts ({', '.join(districts)}) is an approved "
-        f"zone for non-GCC buyers (approved: {zones}). This applies to every listing in this run, "
-        "so it is not raised as a per-listing risk."
-    )
-
-
 def run_all_compliance_checks(
     listing_id: str,
-    rera_number: str | None,
     is_waqf: bool,
-    district: str | None,
     property_type: str,
-    is_foreign_ownership_restricted: bool,
     *,
-    from_snippet: bool = False,
     is_price_outlier: bool = False,
     outlier_reason: str | None = None,
     duplicate_of: str | None = None,
-    include_foreign_flag: bool = True,
 ) -> list[dict[str, Any]]:
     """Run all compliance checks for a single listing.
 
     Args:
         listing_id: The listing being checked.
-        rera_number: The listing's RERA registration number, if any.
         is_waqf: Whether the listing is flagged as Waqf.
-        district: Standardized district name.
         property_type: Normalized property type.
-        is_foreign_ownership_restricted: Whether this listing's class is
-            restricted for foreign ownership.
-        from_snippet: Listing built from a search-result snippet.
         is_price_outlier: Cleaning flagged the listing's price/m².
         outlier_reason: Why it was flagged.
         duplicate_of: Earlier listing with the same price, area, district.
-        include_foreign_flag: False when the restriction is a market-level
-            note for this run (it applies to every listing).
 
     Returns:
         List of compliance flag dicts (may be empty if listing is clean).
     """
-    signals = [
-        *(["price outlier"] if is_price_outlier else []),
-        *(["duplicate listing"] if duplicate_of else []),
-    ]
     checks = [
-        check_rera_compliance(listing_id, rera_number, from_snippet, signals),
         check_waqf_status(listing_id, is_waqf),
-        check_foreign_ownership(listing_id, district, is_foreign_ownership_restricted)
-        if include_foreign_flag
-        else None,
         check_price_outlier(listing_id, is_price_outlier, outlier_reason),
         check_duplicate(listing_id, duplicate_of),
         check_vat_applicability(listing_id, property_type),

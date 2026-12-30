@@ -118,9 +118,10 @@ class AnalyticsListing(BaseModel):
     price_per_sqm: float
     district: str
     property_type: str
-    rera_number: str | None = None
     is_waqf: bool
-    is_foreign_ownership_restricted: bool
+    ad_licence_number: str | None = Field(
+        default=None, description="Advertisement licence number as shown in the listing text — not verified"
+    )
     district_median_price_per_sqm: float
     discount_vs_district_median_pct: float = Field(
         description="Positive = below district median (cheaper), negative = above"

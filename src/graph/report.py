@@ -6,6 +6,7 @@ from collections import Counter
 from typing import Any
 
 from src.agents.sourcing.portals import display_listing_id, portal_label
+from src.core.districts import display_name
 from src.core.state import AgentState, CleanedListing
 
 RULE = "═══════════════════════════════════════════════════"
@@ -23,8 +24,8 @@ DROP_REASON_LABELS: dict[str, str] = {
 
 
 def _district_label(district: str) -> str:
-    """"Al_Malqa" → "Al Malqa"."""
-    return district.replace("_", " ")
+    """"Al_Malqa" → "Al Malqa" (the district's display name)."""
+    return display_name(district)
 
 
 def split_benchmarks(
@@ -106,7 +107,65 @@ def data_source_lines(state: AgentState) -> list[str]:
         f"  Price taken from: {_fmt(prices)} · area taken from: {_fmt(areas)}",
         "  Note: figures come from public search-result snippets (title/snippet text); listing",
         "  pages were not opened, so values may be out of date — verify on the source page.",
+        *licence_lines(live),
     ]
+
+
+LICENCE_NOTE: tuple[str, ...] = (
+    "  Advertisement licences: licence numbers are not visible in search snippets; verify each",
+    "  listing with REGA's advertisement licence inquiry before acting.",
+)
+
+
+def licence_lines(listings: list[CleanedListing]) -> list[str]:
+    """The run-level REGA licence note, plus how many listings showed a number.
+
+    Args:
+        listings: Live cleaned listings.
+
+    Returns:
+        Report lines.
+    """
+    shown = sum(listing.ad_licence_number is not None for listing in listings)
+    extra = (
+        [f"  {shown} listing(s) show a licence number in the listing text (kept as text, not verified)."]
+        if shown
+        else []
+    )
+    return [*LICENCE_NOTE, *extra]
+
+
+def market_summary(state: AgentState) -> str:
+    """"Market analysis" paragraph built in code from the benchmark data.
+
+    Only districts with a usable benchmark are named (display names, e.g.
+    "Al Malqa"); districts with too few listings get one counting sentence.
+    No LLM-written district claims.
+
+    Args:
+        state: State after the analyst.
+
+    Returns:
+        The paragraph.
+    """
+    usable, insufficient = split_benchmarks(state.district_benchmarks, state.districts)
+    undervalued = set(state.undervalued_listing_ids)
+    source = "demo" if state.use_mock_data else "live"
+    sentences: list[str] = []
+    for district, value in usable.items():
+        in_run = [item for item in state.cleaned_listings if item.district == district]
+        below = sum(item.listing_id in undervalued for item in in_run)
+        outliers = sum(item.is_price_outlier for item in in_run)
+        sentence = (
+            f"{display_name(district)}: benchmark {value:,.0f} SAR/m² (average of stored {source} listings); "
+            f"{len(in_run)} listing(s) in this run, {below} at least 20% below the benchmark"
+        )
+        sentences.append(sentence + (f", {outliers} flagged as price outliers." if outliers else "."))
+    if not usable:
+        sentences.append("No selected district had enough listings for a benchmark.")
+    elif insufficient:
+        sentences.append(f"{len(insufficient)} other selected district(s) had too few listings for a benchmark.")
+    return " ".join(sentences)
 
 
 def opportunity_lines(listing_ids: list[str], cleaned: list[CleanedListing]) -> list[str]:
@@ -173,7 +232,7 @@ def build_investment_report(state: AgentState) -> str:
         "",
         "MARKET ANALYSIS",
         "───────────────",
-        state.analysis_summary,
+        market_summary(state),
         "",
         "DISTRICT BENCHMARKS (SAR/m²)",
         "─────────────────────────────",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseSourcingReport, portalRows, portalTotals, sourcingDrops, sourcingExplanation } from "./sourcingReport";
+import { SOURCING_DROP_LABELS, parseSourcingReport, portalRows, portalTotals, sourcingDrops, sourcingExplanation } from "./sourcingReport";
 
 const LIVE = {
   mode: "live",
@@ -91,5 +91,11 @@ describe("sourcingExplanation", () => {
   it("explains a run where every search failed", () => {
     expect(sourcingExplanation({ ...base, outcome: "failed", search_errors: 2 })).toMatch(/Every search failed/);
     expect(sourcingExplanation({ ...base, outcome: "failed", search_errors: 0 })).toMatch(/Sourcing failed/);
+  });
+});
+
+describe("6E.3d drop labels", () => {
+  it("labels results outside Riyadh", () => {
+    expect(SOURCING_DROP_LABELS.not_riyadh).toBe("Not in Riyadh (same name elsewhere)");
   });
 });

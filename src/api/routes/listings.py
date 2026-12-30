@@ -75,7 +75,6 @@ async def get_listings_by_district(
                 price_per_sqm=float(listing.get("price_per_sqm", 0)),
                 district=listing.get("district", district),
                 property_type=listing.get("property_type", "other"),
-                rera_number=listing.get("rera_number"),
                 is_waqf=bool(listing.get("is_waqf", False)),
             )
             for listing in raw_listings

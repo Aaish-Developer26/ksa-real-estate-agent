@@ -16,7 +16,6 @@ _CURRENCY_WORDS_PATTERN = re.compile(r"(?i)\bSAR\b|\bSR\b|ريال|ر\.س")
 _MULTIPLIER_PATTERN = re.compile(r"([\d.]+)\s*([MmKk])\b")
 _SQFT_PATTERN = re.compile(r"(?i)sq\s*\.?\s*ft|sqft|قدم")
 _NUMERIC_PATTERN = re.compile(r"[\d.]+")
-_RERA_PATTERN = re.compile(r"\b\d{10}\b")
 
 
 def parse_price_sar(raw_price: str | None) -> float | None:
@@ -104,21 +103,6 @@ def compute_price_per_sqm(
     if price_sar is None or area_sqm is None or area_sqm == 0:
         return None
     return round(price_sar / area_sqm, 2)
-
-
-def extract_rera_number(raw_text: str | None) -> str | None:
-    """Extract a 10-digit Saudi RERA registration number from free text.
-
-    Args:
-        raw_text: Any raw text field (title, description, etc.).
-
-    Returns:
-        The first 10-digit sequence found, or None if not present.
-    """
-    if not raw_text:
-        return None
-    match = _RERA_PATTERN.search(raw_text)
-    return match.group() if match else None
 
 
 def normalize_district(raw_location: str | None) -> str | None:

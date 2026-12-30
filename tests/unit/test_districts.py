@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from src.core.districts import ANALYZE_FALLBACK_DISTRICTS, CANONICAL_DISTRICTS, canonical_district
+from src.core.districts import (
+    ANALYZE_FALLBACK_DISTRICTS,
+    CANONICAL_DISTRICTS,
+    canonical_district,
+)
 
 
 @pytest.mark.parametrize(

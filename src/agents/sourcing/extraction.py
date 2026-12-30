@@ -12,6 +12,19 @@ only (listing pages are never fetched). Per-portal source rules, from the
 "sqft" values are not trusted (Bayut shows "Studio, 109 sqft" for 109 m²
 units): a listing whose only area is in sqft gets no area and the issue
 "sqft_suspect".
+
+District matching needs Riyadh context, so a same-named district elsewhere
+("Al Nakhil, Rumah") is never taken for a Riyadh one:
+
+    Bayut     the title's "in <district>, <area> at …" location decides: the
+              area must name Riyadh ("North Riyadh"), and the district comes
+              from that location only (never from other districts the
+              snippet happens to mention).
+    others    the title, snippet or URL must mention Riyadh (الرياض).
+
+A listing without Riyadh context gets no district and the issue
+"not_riyadh". An advertisement licence number shown after "license" /
+"ترخيص" is kept as text (never verified).
 """
 
 from __future__ import annotations
@@ -26,6 +39,7 @@ from src.core.districts import canonical_district
 
 ValueSource = Literal["title", "snippet"]
 AreaIssue = Literal["sqft_suspect"]
+PlaceIssue = Literal["not_riyadh"]
 
 # Arabic-Indic and Extended (Persian) digits, Arabic thousands/decimal separators.
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٬٫", "01234567890123456789,.")
@@ -43,6 +57,13 @@ _PRICE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _BAYUT_TITLE_PRICE = re.compile(rf"\bat\s+({_NUM})\s+-\s", re.I)
 _AREA = re.compile(
     rf"({_NUM})\s*(?:m²|m2\b|sqm\b|sq\.?\s?m(?:eters?|etres?)?\b|square\s+met(?:er|re)s?\b|متر\s*مربع|متر|م²|م2)",
+    re.I,
+)
+_RIYADH = re.compile(r"(?<![a-z])riyadh|الرياض", re.I)
+_BAYUT_LOCATION = re.compile(r"\bin\s+(?P<district>[^,|]+?),\s*(?P<area>[^,|]+?)\s+at\s+\d", re.I)
+_LICENCE = re.compile(
+    r"(?:licen[cs]e|ترخيص)(?:\s+(?:الإعلان|الاعلان|الإعلاني|الاعلاني))?"
+    r"\s*(?:no\.?|number|#|رقم)?\s*[:：#]?\s*(\d{5,15})",
     re.I,
 )
 _SQFT = re.compile(rf"({_NUM})\s*(?:sq\.?\s?ft\b|sqft\b|square\s+f(?:ee|oo)t\b)", re.I)
@@ -73,6 +94,8 @@ class ExtractedFields:
         area_issue: "sqft_suspect" when only a sqft area was found.
         district: Canonical district, or None.
         property_type: Coarse type keyword ("villa", "apartment", …), or None.
+        place_issue: "not_riyadh" when the result has no Riyadh context.
+        ad_licence_number: Licence number shown in the text, or None.
     """
 
     price_sar: float | None
@@ -82,6 +105,8 @@ class ExtractedFields:
     area_issue: AreaIssue | None
     district: str | None
     property_type: str | None
+    place_issue: PlaceIssue | None = None
+    ad_licence_number: str | None = None
 
 
 def clean_text(text: str | None) -> str:
@@ -176,6 +201,61 @@ def infer_property_type(*texts: str) -> str | None:
     return None
 
 
+def parse_ad_licence(*texts: str) -> str | None:
+    """Advertisement licence number shown after "license" / "ترخيص", as text.
+
+    Args:
+        texts: Cleaned title / snippet texts.
+
+    Returns:
+        The digits of the first licence number found, or None. Never verified.
+    """
+    for text in texts:
+        match = _LICENCE.search(text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def has_riyadh_context(*texts: str) -> bool:
+    """Does any text (title, snippet, URL path) mention Riyadh?
+
+    Args:
+        texts: Texts to check.
+
+    Returns:
+        True if "Riyadh" or "الرياض" appears.
+    """
+    return any(_RIYADH.search(text) for text in texts)
+
+
+def resolve_district(
+    portal: Portal, title: str, snippet: str, url_path: str
+) -> tuple[str | None, PlaceIssue | None]:
+    """Canonical Riyadh district of a result, or why it has none.
+
+    Args:
+        portal: Portal of the result URL.
+        title: Cleaned title.
+        snippet: Cleaned snippet.
+        url_path: Decoded URL path.
+
+    Returns:
+        (district or None, "not_riyadh" or None).
+    """
+    if portal == "bayut":
+        location = _BAYUT_LOCATION.search(title)
+        if location:
+            if not has_riyadh_context(location["area"]):
+                return None, "not_riyadh"
+            return canonical_district(location["district"]), None
+    if not has_riyadh_context(title, snippet, url_path):
+        return None, "not_riyadh"
+    path_words = url_path.replace("/", " ").replace("-", " ")
+    texts = [title] if portal == "aqar" else [title, snippet]
+    return next((d for d in (canonical_district(text) for text in [*texts, path_words]) if d), None), None
+
+
 def _sources(portal: Portal, title: str, snippet: str) -> list[tuple[ValueSource, str]]:
     if portal == "aqar":
         return [("title", title)]
@@ -222,8 +302,7 @@ def extract_fields(portal: Portal, title: str | None, snippet: str | None, url_p
     price, price_source = _price(portal, sources)
     area, area_source, area_issue = _area(portal, sources)
     path_words = url_path.replace("/", " ").replace("-", " ")
-    texts = [text for _, text in sources] + [path_words]
-    district = next((d for d in (canonical_district(text) for text in texts) if d), None)
+    district, place_issue = resolve_district(portal, clean_title, clean_snippet, url_path)
     return ExtractedFields(
         price_sar=price,
         price_source=price_source,
@@ -232,4 +311,6 @@ def extract_fields(portal: Portal, title: str | None, snippet: str | None, url_p
         area_issue=area_issue,
         district=district,
         property_type=infer_property_type(clean_title, path_words, clean_snippet),
+        place_issue=place_issue,
+        ad_licence_number=parse_ad_licence(clean_title, clean_snippet),
     )

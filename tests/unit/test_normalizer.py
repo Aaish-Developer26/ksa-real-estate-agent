@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from src.agents.cleaning.normalizer import (
     compute_price_per_sqm,
-    extract_rera_number,
     normalize_district,
     normalize_property_type,
     parse_area_sqm,
@@ -60,18 +59,6 @@ def test_compute_price_per_sqm_zero_area() -> None:
 
 def test_compute_price_per_sqm_none_inputs() -> None:
     assert compute_price_per_sqm(None, 200.0) is None
-
-
-def test_extract_rera_number_valid() -> None:
-    assert extract_rera_number("RERA: 1234567890") == "1234567890"
-
-
-def test_extract_rera_number_none() -> None:
-    assert extract_rera_number(None) is None
-
-
-def test_extract_rera_number_not_found() -> None:
-    assert extract_rera_number("No RERA here") is None
 
 
 def test_normalize_district_arabic() -> None:

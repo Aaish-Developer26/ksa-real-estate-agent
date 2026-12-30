@@ -27,6 +27,11 @@ UNDERVALUED_DISCOUNT_PCT: float = 20.0
 # Severities counted as "high risk" on the KPI strip.
 HIGH_RISK_SEVERITIES: list[str] = ["high", "critical"]
 
+# Flag types older runs stored that are no longer raised (6E.3d): RERA is not
+# the Saudi regulator, and zone status is a market-level note. Never served.
+RETIRED_FLAG_TYPES: tuple[str, ...] = ("missing_rera", "rera_unverified", "foreign_ownership_restricted")
+_ACTIVE_FLAG = "cf.flag_type NOT IN ({})".format(", ".join(f"'{flag}'" for flag in RETIRED_FLAG_TYPES))
+
 def _mode_filter(column: str, param: int) -> str:
     """SQL condition restricting ``column`` (is_mock) to a data mode.
 
@@ -55,8 +60,8 @@ latest AS (
         cl.listing_id, cl.run_id, cl.title_en, cl.source_url, cl.price_sar,
         cl.area_sqm, cl.price_per_sqm, cl.district,
         COALESCE(cl.property_type, 'other') AS property_type,
-        cl.rera_number, cl.is_waqf, cl.is_foreign_ownership_restricted,
-        cl.normalized_at, cl.is_mock, cl.is_price_outlier, cl.outlier_reason
+        cl.is_waqf, cl.normalized_at, cl.is_mock, cl.is_price_outlier, cl.outlier_reason,
+        cl.ad_licence_number
     FROM cleaned_listings cl
     WHERE cl.price_per_sqm > 0 AND cl.district IS NOT NULL
       AND {_mode_filter("cl.is_mock", mode_param)}
@@ -107,9 +112,9 @@ SELECT
     (SELECT COUNT(*) FROM scored
         WHERE discount_pct >= $1::double precision AND NOT is_price_outlier)
         AS undervalued_count,
-    (SELECT COUNT(*) FROM compliance_flags f
-        JOIN scored s ON s.listing_id = f.listing_id AND s.run_id = f.run_id
-        WHERE f.severity = ANY($2::text[])) AS high_risk_flag_count,
+    (SELECT COUNT(*) FROM compliance_flags cf
+        JOIN scored s ON s.listing_id = cf.listing_id AND s.run_id = cf.run_id
+        WHERE cf.severity = ANY($2::text[]) AND {_ACTIVE_FLAG}) AS high_risk_flag_count,
     (SELECT MAX(completed_at) FROM analysis_runs
         WHERE status = 'completed' AND {_mode_filter("use_mock_data", 3)})
         AS last_run_at
@@ -192,7 +197,7 @@ LEFT JOIN LATERAL (
         '[]'::json
     ) AS compliance_flags
     FROM compliance_flags cf
-    WHERE cf.listing_id = f.listing_id AND cf.run_id = f.run_id
+    WHERE cf.listing_id = f.listing_id AND cf.run_id = f.run_id AND {_ACTIVE_FLAG}
 ) fl ON TRUE
 ORDER BY f.discount_pct DESC, f.listing_id
 LIMIT $6 OFFSET $7
@@ -204,11 +209,11 @@ WITH {_scored_listings_cte(2)}
 SELECT * FROM scored WHERE listing_id = $1
 """
 
-_LISTING_FLAGS_SQL: str = """
-SELECT id, flag_type, severity, description, flagged_at
-FROM compliance_flags
-WHERE listing_id = $1 AND run_id = $2
-ORDER BY id
+_LISTING_FLAGS_SQL: str = f"""
+SELECT cf.id, cf.flag_type, cf.severity, cf.description, cf.flagged_at
+FROM compliance_flags cf
+WHERE cf.listing_id = $1 AND cf.run_id = $2 AND {_ACTIVE_FLAG}
+ORDER BY cf.id
 """
 
 # $1 is_mock
@@ -294,9 +299,8 @@ def _listing_row_to_dict(row: Any, flags: list[dict[str, Any]]) -> dict[str, Any
         "price_per_sqm": float(row["price_per_sqm"]),
         "district": row["district"],
         "property_type": row["property_type"],
-        "rera_number": row["rera_number"],
         "is_waqf": bool(row["is_waqf"]),
-        "is_foreign_ownership_restricted": bool(row["is_foreign_ownership_restricted"]),
+        "ad_licence_number": row.get("ad_licence_number"),
         "district_median_price_per_sqm": float(row["district_median_price_per_sqm"]),
         "discount_vs_district_median_pct": discount,
         # A flagged price/m² outlier is "suspect — verify", never an opportunity.

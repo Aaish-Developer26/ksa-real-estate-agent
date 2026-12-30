@@ -16,6 +16,7 @@ export const SOURCING_DROP_LABELS: Record<string, string> = {
   missing_price: "No price in title/snippet",
   missing_area: "No area in title/snippet",
   sqft_suspect: "Area only in sqft (not trusted)",
+  not_riyadh: "Not in Riyadh (same name elsewhere)",
   unknown_district: "District not recognised",
   out_of_scope: "Outside selected districts",
   duplicate: "Duplicate listing",

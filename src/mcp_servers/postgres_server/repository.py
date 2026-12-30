@@ -161,8 +161,8 @@ class ListingRepository:
                     INSERT INTO raw_listings (
                         run_id, listing_id, source_url, raw_title, raw_price,
                         raw_area, raw_location, raw_property_type,
-                        raw_description, rera_number, is_waqf, scraped_at, is_mock,
-                        portal, price_source, area_source, area_issue
+                        raw_description, is_waqf, scraped_at, is_mock,
+                        portal, price_source, area_source, area_issue, ad_licence_number
                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                               $14, $15, $16, $17)
                     ON CONFLICT (run_id, listing_id) DO NOTHING
@@ -178,7 +178,6 @@ class ListingRepository:
                             listing.get("raw_location"),
                             listing.get("raw_property_type"),
                             listing.get("raw_description"),
-                            listing.get("rera_number"),
                             listing.get("is_waqf", False),
                             _parse_timestamp(listing.get("scraped_at")),
                             is_mock,
@@ -186,6 +185,7 @@ class ListingRepository:
                             listing.get("price_source"),
                             listing.get("area_source"),
                             listing.get("area_issue"),
+                            listing.get("ad_licence_number"),
                         )
                         for listing in listings
                     ],
@@ -232,9 +232,9 @@ class ListingRepository:
                     INSERT INTO cleaned_listings (
                         run_id, listing_id, source_url, title_en, price_sar,
                         area_sqm, price_per_sqm, district, property_type,
-                        rera_number, is_waqf, is_foreign_ownership_restricted,
-                        normalized_at, is_mock, is_price_outlier, outlier_reason
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                        is_waqf, normalized_at, is_mock, is_price_outlier, outlier_reason,
+                        ad_licence_number
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                     ON CONFLICT (run_id, listing_id) DO NOTHING
                     """,
                     [
@@ -248,13 +248,12 @@ class ListingRepository:
                             listing.get("price_per_sqm"),
                             listing.get("district"),
                             listing.get("property_type"),
-                            listing.get("rera_number"),
                             listing.get("is_waqf", False),
-                            listing.get("is_foreign_ownership_restricted", False),
                             _parse_timestamp(listing.get("normalized_at")),
                             is_mock,
                             bool(listing.get("is_price_outlier", False)),
                             listing.get("outlier_reason"),
+                            listing.get("ad_licence_number"),
                         )
                         for listing in listings
                     ],

@@ -1,32 +1,31 @@
 """Implements the Risk and Compliance Agent responsible for regulatory flagging.
 
-All flags come from deterministic rules (``src.tools.compliance_tools``);
-the LLM only writes a short narrative paragraph from the flag counts.
+Everything here is deterministic: flags come from ``src.tools.compliance_tools``
+and the narrative and verdict are built in code, so the report never carries
+LLM-written claims about districts, zones or registrations. Figures come from
+search snippets, so the verdict always asks the reader to verify each listing.
 """
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from typing import Any
 
 from pydantic import ValidationError
 
 from src.agents.sourcing.portals import display_listing_id
-from src.core import llm
-from src.core.config import get_settings
 from src.core.logging_setup import get_logger
+from src.core.ownership_zones import ownership_note
 from src.core.state import AgentState, CleanedListing, ComplianceFlag
-from src.tools.compliance_tools import (
-    find_duplicates,
-    foreign_ownership_note,
-    foreign_ownership_scope,
-    run_all_compliance_checks,
-)
+from src.tools.compliance_tools import find_duplicates, run_all_compliance_checks
 
 logger = get_logger(__name__)
 
 SEVERITIES: tuple[str, ...] = ("critical", "high", "medium", "low")
+
+VERDICT_CRITICAL = "Critical red flags (Waqf) — do not proceed with those listings; verify the rest on the source page"
+VERDICT_SUSPECT = "Suspect listings found — verify them first, and verify each listing on the source page"
+VERDICT_CLEAR = "No automated red flags — verify each listing on the source page"
 
 
 def assess_listings(listings: list[CleanedListing]) -> tuple[list[ComplianceFlag], list[str]]:
@@ -39,22 +38,16 @@ def assess_listings(listings: list[CleanedListing]) -> tuple[list[ComplianceFlag
         (validated compliance flags, market notes).
     """
     duplicates = find_duplicates(listings)
-    scope = foreign_ownership_scope(listings)
-    notes = [foreign_ownership_note(listings)] if scope == "all" else []
+    notes = [ownership_note([listing.district for listing in listings])] if listings else []
     flags: list[ComplianceFlag] = []
     for listing in listings:
         for flag_dict in run_all_compliance_checks(
             listing_id=listing.listing_id,
-            rera_number=listing.rera_number,
             is_waqf=listing.is_waqf,
-            district=listing.district,
             property_type=listing.property_type,
-            is_foreign_ownership_restricted=listing.is_foreign_ownership_restricted,
-            from_snippet=listing.portal is not None,
             is_price_outlier=listing.is_price_outlier,
             outlier_reason=listing.outlier_reason,
             duplicate_of=duplicates.get(listing.listing_id),
-            include_foreign_flag=scope == "some",
         ):
             try:
                 flags.append(ComplianceFlag(**flag_dict))
@@ -96,21 +89,21 @@ def severity_counts(flags: list[ComplianceFlag]) -> dict[str, int]:
 
 
 def recommendation(counts: dict[str, int]) -> str:
-    """Deterministic go / no-go from the flag counts.
+    """Deterministic verdict, worded for snippet-only data.
 
     Args:
         counts: Flags per severity.
 
     Returns:
-        "DO NOT PROCEED", "PROCEED WITH CAUTION" or "CLEAR TO PROCEED".
+        One of ``VERDICT_CRITICAL``, ``VERDICT_SUSPECT`` or ``VERDICT_CLEAR``.
     """
     if counts["critical"]:
-        return "DO NOT PROCEED"
-    return "PROCEED WITH CAUTION" if counts["high"] or counts["medium"] else "CLEAR TO PROCEED"
+        return VERDICT_CRITICAL
+    return VERDICT_SUSPECT if counts["high"] or counts["medium"] else VERDICT_CLEAR
 
 
-def fallback_narrative(listing_count: int, flags: list[ComplianceFlag], counts: dict[str, int]) -> str:
-    """Narrative used when the LLM summary is unavailable.
+def narrative(listing_count: int, flags: list[ComplianceFlag], counts: dict[str, int]) -> str:
+    """Deterministic compliance paragraph ending with the verdict.
 
     Args:
         listing_count: Listings assessed.
@@ -118,68 +111,19 @@ def fallback_narrative(listing_count: int, flags: list[ComplianceFlag], counts: 
         counts: Flags per severity.
 
     Returns:
-        A short deterministic paragraph.
+        The paragraph.
     """
     types = Counter(flag.flag_type for flag in flags)
-    top = ", ".join(f"{name.replace('_', ' ')} ({count})" for name, count in types.most_common(3)) or "none"
+    found = ", ".join(f"{name.replace('_', ' ')} ({count})" for name, count in types.most_common()) or "none"
     return (
-        f"Compliance assessment of {listing_count} listings identified {len(flags)} flags: "
-        f"{counts['critical']} critical, {counts['high']} high, {counts['medium']} medium, "
-        f"{counts['low']} low. Most common: {top}. Recommendation: {recommendation(counts)}."
+        f"Automated checks on {listing_count} listings built from search-result snippets raised "
+        f"{len(flags)} flags ({counts['critical']} critical, {counts['high']} high, {counts['medium']} medium, "
+        f"{counts['low']} low). Flags found: {found}. Verdict: {recommendation(counts)}."
     )
 
 
-async def llm_narrative(state: AgentState, flags: list[ComplianceFlag], counts: dict[str, int], notes: list[str]) -> str:
-    """Short LLM-written compliance paragraph; deterministic text on failure.
-
-    Args:
-        state: Pipeline state (listings, benchmarks).
-        flags: Compliance flags.
-        counts: Flags per severity.
-        notes: Market-level notes.
-
-    Returns:
-        The narrative paragraph.
-    """
-    summary = {
-        "total_listings": len(state.cleaned_listings),
-        "total_flags": len(flags),
-        **{f"{severity}_count": count for severity, count in counts.items()},
-        "flag_types": dict(Counter(flag.flag_type for flag in flags)),
-        "suspect_listings": sum(listing.is_price_outlier for listing in state.cleaned_listings),
-        "market_notes": notes,
-        "recommendation": recommendation(counts),
-    }
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are a Saudi real estate compliance specialist. Write a concise 3-5 sentence "
-                "compliance summary. Be direct and professional. No bullet points. 'rera_unverified' "
-                "means the search snippet showed no RERA number (unverified, not proven missing)."
-            ),
-        },
-        {
-            "role": "user",
-            "content": (
-                f"Write a compliance summary for this assessment:\n{json.dumps(summary, indent=2)}\n\n"
-                f"Districts with a benchmark: {sorted(state.district_benchmarks)}\n"
-                "End with the given recommendation."
-            ),
-        },
-    ]
-    try:
-        response = await llm.acompletion(
-            model=get_settings().litellm_model, messages=messages, temperature=0.2, max_tokens=300
-        )
-        return (response.choices[0].message.content or "").strip()
-    except Exception as exc:
-        logger.warning("LLM narrative failed — using deterministic report", exc_info=True, extra={"error": str(exc)})
-        return fallback_narrative(len(state.cleaned_listings), flags, counts)
-
-
 def build_compliance_report(
-    state: AgentState, flags: list[ComplianceFlag], counts: dict[str, int], notes: list[str], narrative: str
+    state: AgentState, flags: list[ComplianceFlag], counts: dict[str, int], notes: list[str]
 ) -> str:
     """Compliance section text: counts, suspects, market notes, narrative.
 
@@ -188,7 +132,6 @@ def build_compliance_report(
         flags: Compliance flags.
         counts: Flags per severity.
         notes: Market-level notes.
-        narrative: Narrative paragraph.
 
     Returns:
         The compliance report.
@@ -208,16 +151,13 @@ def build_compliance_report(
             *(suspects or ["  None"]),
             *(["", "Market notes:", *(f"  {note}" for note in notes)] if notes else []),
             "",
-            narrative,
+            narrative(len(state.cleaned_listings), flags, counts),
         ]
     )
 
 
 async def risk_node(state: AgentState) -> dict[str, Any]:
-    """Execute the Risk and Compliance Agent node.
-
-    Uses deterministic compliance_tools.py for all flag generation.
-    LLM is used only for the final narrative summary (not flag logic).
+    """Execute the Risk and Compliance Agent node (deterministic, no LLM call).
 
     Args:
         state: AgentState with cleaned_listings and district_benchmarks.
@@ -232,14 +172,13 @@ async def risk_node(state: AgentState) -> dict[str, Any]:
 
     flags, notes = assess_listings(state.cleaned_listings)
     counts = severity_counts(flags)
-    narrative = await llm_narrative(state, flags, counts, notes)
     logger.info(
         "Risk agent complete",
         extra={"run_id": state.run_id, "flags": len(flags), "severity_counts": counts, "market_notes": len(notes)},
     )
     return {
         "compliance_flags": flags,
-        "compliance_report": build_compliance_report(state, flags, counts, notes, narrative),
+        "compliance_report": build_compliance_report(state, flags, counts, notes),
         "market_notes": notes,
         "current_phase": "risk_complete",
     }

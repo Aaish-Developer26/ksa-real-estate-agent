@@ -65,17 +65,9 @@ describe("severity and regulatory flag badges", () => {
     expect(severityBadge("critical")).toEqual({ label: "Critical", tone: "critical" });
   });
 
-  it("flags RERA presence, Waqf and foreign-ownership restrictions", () => {
-    expect(
-      listingFlagBadges({ rera_number: "RERA-1", is_waqf: false, is_foreign_ownership_restricted: false }),
-    ).toEqual([{ label: "RERA", tone: "primary" }]);
-    expect(
-      listingFlagBadges({ rera_number: null, is_waqf: true, is_foreign_ownership_restricted: true }),
-    ).toEqual([
-      { label: "No RERA", tone: "warn" },
-      { label: "Waqf", tone: "warn" },
-      { label: "Foreign restricted", tone: "neutral" },
-    ]);
+  it("shows only data-backed badges: Waqf, never RERA or zone claims", () => {
+    expect(listingFlagBadges({ is_waqf: false })).toEqual([]);
+    expect(listingFlagBadges({ is_waqf: true })).toEqual([{ label: "Waqf", tone: "warn" }]);
   });
 
   it("renders Waqf with the warn token", () => {
@@ -83,8 +75,8 @@ describe("severity and regulatory flag badges", () => {
       <FlagBadges
         listing={{
           listing_id: "RYD-1", run_id: null, title_en: null, source_url: null, price_sar: null, area_sqm: null,
-          price_per_sqm: 5000, district: "Olaya", property_type: "villa", rera_number: null, is_waqf: true,
-          is_foreign_ownership_restricted: false, district_median_price_per_sqm: 7000,
+          price_per_sqm: 5000, district: "Olaya", property_type: "villa", is_waqf: true,
+          ad_licence_number: null, district_median_price_per_sqm: 7000,
           discount_vs_district_median_pct: 28.6, is_undervalued: true, is_price_outlier: false, outlier_reason: null,
           normalized_at: null, compliance_flags: [],
         }}
@@ -97,8 +89,8 @@ describe("severity and regulatory flag badges", () => {
 describe("outlier badge", () => {
   const base: AnalyticsListing = {
     listing_id: "BAYUT-88122933", run_id: null, title_en: null, source_url: null, price_sar: 6_200_000, area_sqm: 200,
-    price_per_sqm: 31_000, district: "Al_Malqa", property_type: "villa", rera_number: null, is_waqf: false,
-    is_foreign_ownership_restricted: true, district_median_price_per_sqm: 12_000, discount_vs_district_median_pct: -158,
+    price_per_sqm: 31_000, district: "Al_Malqa", property_type: "villa", is_waqf: false,
+    ad_licence_number: null, district_median_price_per_sqm: 12_000, discount_vs_district_median_pct: -158,
     is_undervalued: false, is_price_outlier: true, outlier_reason: "price/m² 31,000 SAR is far above the median",
     normalized_at: null, compliance_flags: [],
   };

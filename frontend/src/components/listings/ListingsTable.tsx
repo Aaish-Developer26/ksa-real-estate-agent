@@ -40,7 +40,7 @@ interface ListingsTableProps {
   listings: readonly AnalyticsListing[];
   /** Makes rows open details: row click for pointers, a district button for keyboards. */
   onSelect?: (listing: AnalyticsListing) => void;
-  /** Adds the RERA / Waqf / foreign-ownership flag badges. */
+  /** Adds the regulatory flag badges (Waqf). */
   showFlags?: boolean;
   scrollClassName?: string;
 }

@@ -79,9 +79,9 @@ export interface AnalyticsListing {
   price_per_sqm: number;
   district: string;
   property_type: string;
-  rera_number: string | null;
   is_waqf: boolean;
-  is_foreign_ownership_restricted: boolean;
+  /** Advertisement licence number as shown in the listing text — not verified (check it with REGA). */
+  ad_licence_number: string | null;
   district_median_price_per_sqm: number;
   discount_vs_district_median_pct: number;
   /** At least 20% below the district median and not a flagged outlier. */

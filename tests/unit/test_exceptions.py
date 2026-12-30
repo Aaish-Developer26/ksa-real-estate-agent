@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from src.core.exceptions import (
+    AdvertisementLicenceError,
     ComplianceError,
     IngestionError,
     KSAAgentError,
-    RERAViolationError,
     ScrapingRateLimitError,
 )
 
@@ -27,8 +27,8 @@ def test_exception_with_context() -> None:
 
 
 def test_exception_hierarchy() -> None:
-    """RERAViolationError is an instance of ComplianceError, KSAAgentError, Exception."""
-    error = RERAViolationError("missing RERA number")
+    """AdvertisementLicenceError is an instance of ComplianceError, KSAAgentError, Exception."""
+    error = AdvertisementLicenceError("missing REGA advertisement licence")
     assert isinstance(error, ComplianceError)
     assert isinstance(error, KSAAgentError)
     assert isinstance(error, Exception)

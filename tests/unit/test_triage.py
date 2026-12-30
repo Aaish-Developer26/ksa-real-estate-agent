@@ -6,7 +6,13 @@ from collections import Counter
 
 import pytest
 
-from src.agents.cleaning.triage import DROP_REASONS, build_funnel, is_listing_url, precheck, scope_check
+from src.agents.cleaning.triage import (
+    DROP_REASONS,
+    build_funnel,
+    is_listing_url,
+    precheck,
+    scope_check,
+)
 
 
 @pytest.mark.parametrize(

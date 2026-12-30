@@ -226,7 +226,6 @@ with tab4:
                                 "area_sqm",
                                 "price_per_sqm",
                                 "property_type",
-                                "rera_number",
                             ]
                         ],
                         use_container_width=True,

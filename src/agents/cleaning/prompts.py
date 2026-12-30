@@ -19,7 +19,7 @@ Rules:
 - Never convert currencies or areas — those are handled by other systems
 - Return ONLY valid JSON matching the schema provided
 - If translation is uncertain, preserve the original Arabic text
-- Never hallucinate RERA numbers — only extract if clearly present"""
+- Never invent licence or registration numbers"""
 
 CLEANING_OUTPUT_SCHEMA: str = json.dumps(
     {

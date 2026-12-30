@@ -7,7 +7,6 @@ mocked in every test that exercises judge logic.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest

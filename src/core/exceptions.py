@@ -81,8 +81,8 @@ class ComplianceError(KSAAgentError):
     """Raised when the Risk & Compliance Agent fails to evaluate a listing."""
 
 
-class RERAViolationError(ComplianceError):
-    """Raised when a listing violates RERA regulatory requirements."""
+class AdvertisementLicenceError(ComplianceError):
+    """Raised when a listing's REGA advertisement licence is missing or invalid."""
 
 
 class MCPServerError(KSAAgentError):

@@ -77,12 +77,18 @@ export function ListingDetails({ listing }: { listing: ListingDetail }) {
         <dl className="divide-y divide-border">
           <Detail label="District">{humanize(listing.district)}</Detail>
           <Detail label="Property type">{humanize(listing.property_type)}</Detail>
-          <Detail label="RERA number">{listing.rera_number ?? "Not provided"}</Detail>
+          <Detail label="Ad licence (as listed)">{listing.ad_licence_number ?? "Not shown"}</Detail>
           <Detail label="Waqf property">{listing.is_waqf ? "Yes" : "No"}</Detail>
-          <Detail label="Foreign ownership restricted">{listing.is_foreign_ownership_restricted ? "Yes" : "No"}</Detail>
           <Detail label="Listed on">{listing.normalized_at === null ? "Unknown" : formatDate(listing.normalized_at)}</Detail>
           <Detail label="Listing ID">{listing.listing_id}</Detail>
         </dl>
+        <p className="mt-2 text-xs text-muted">
+          Licence numbers aren&apos;t verified here — check the listing with REGA&apos;s advertisement licence inquiry.
+        </p>
+        <p className="mt-1 text-xs text-muted">
+          <span className="font-medium text-warn">Zone: verify</span> — non-Saudi ownership is allowed only inside
+          REGA-designated zones; check REGA&apos;s zone map for this district.
+        </p>
         <div className="mt-3">
           <SourceLink url={listing.source_url} district={listing.district} withText />
         </div>

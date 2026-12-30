@@ -160,6 +160,14 @@ ALTER TABLE cleaned_listings ADD COLUMN IF NOT EXISTS outlier_reason TEXT;
 ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS step_durations JSONB;
 """
 
+# Phase 6E.3d: advertisement licence number as shown in the listing text
+# (unverified). The legacy rera_number / is_foreign_ownership_restricted
+# columns are kept for old rows but no longer written or served.
+ADD_AD_LICENCE_NUMBER: str = """
+ALTER TABLE raw_listings ADD COLUMN IF NOT EXISTS ad_licence_number TEXT;
+ALTER TABLE cleaned_listings ADD COLUMN IF NOT EXISTS ad_licence_number TEXT;
+"""
+
 CREATE_ANALYSIS_RUNS_CREATED_INDEX: str = (
     "CREATE INDEX IF NOT EXISTS idx_analysis_runs_created_at "
     "ON analysis_runs(created_at DESC);"
@@ -181,4 +189,5 @@ ALL_SCHEMAS: list[str] = [
     ADD_RUN_DATA_FUNNEL,
     ADD_RAW_LISTING_PROVENANCE,
     ADD_OUTLIER_AND_STEP_DURATIONS,
+    ADD_AD_LICENCE_NUMBER,
 ]

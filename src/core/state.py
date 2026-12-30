@@ -25,9 +25,11 @@ class RawListing(BaseModel):
         raw_location: District or area name, any language.
         raw_property_type: Unnormalized property type string.
         raw_description: Free-text listing description.
-        rera_number: RERA registration number, if disclosed.
         is_waqf: Whether the source flagged this property as Waqf.
         scraped_at: ISO 8601 timestamp of when the listing was scraped.
+        ad_licence_number: Advertisement licence number as shown in the
+            listing text (after "license" / "ترخيص"); stored as text, never
+            verified.
         portal: Source portal of a live listing ("bayut", "aqar", …).
         price_source: Where the price came from in the search result
             ("title" or "snippet"); None for demo data.
@@ -43,9 +45,9 @@ class RawListing(BaseModel):
     raw_location: str | None = None
     raw_property_type: str | None = None
     raw_description: str | None = None
-    rera_number: str | None = None
     is_waqf: bool = False
     scraped_at: str | None = None
+    ad_licence_number: str | None = None
     portal: str | None = None
     price_source: Literal["title", "snippet"] | None = None
     area_source: Literal["title", "snippet"] | None = None
@@ -64,9 +66,7 @@ class CleanedListing(BaseModel):
         price_per_sqm: Computed price per square meter (price_sar / area_sqm).
         district: Standardized district name.
         property_type: Normalized property type category.
-        rera_number: RERA registration number, if disclosed.
         is_waqf: Whether the property is flagged as Waqf.
-        is_foreign_ownership_restricted: Whether foreign ownership is restricted.
         normalized_at: ISO 8601 timestamp of when normalization occurred.
         portal: Source portal of a live listing (None for demo data).
         price_source: Where the price came from in the search result.
@@ -74,6 +74,8 @@ class CleanedListing(BaseModel):
         is_price_outlier: Price/m² is a robust outlier within its district
             in this run (flagged, not dropped; never an "undervalued" pick).
         outlier_reason: Why the listing was flagged as an outlier.
+        ad_licence_number: Advertisement licence number as shown in the
+            listing text (unverified text; check it with REGA).
     """
 
     listing_id: str
@@ -86,15 +88,14 @@ class CleanedListing(BaseModel):
     property_type: Literal[
         "villa", "apartment", "compound", "land", "commercial", "other"
     ]
-    rera_number: str | None = None
     is_waqf: bool = False
-    is_foreign_ownership_restricted: bool = False
     normalized_at: str = ""
     portal: str | None = None
     price_source: Literal["title", "snippet"] | None = None
     area_source: Literal["title", "snippet"] | None = None
     is_price_outlier: bool = False
     outlier_reason: str | None = None
+    ad_licence_number: str | None = None
 
 
 class ComplianceFlag(BaseModel):
@@ -110,10 +111,7 @@ class ComplianceFlag(BaseModel):
 
     listing_id: str
     flag_type: Literal[
-        "missing_rera",
-        "rera_unverified",
         "waqf_property",
-        "foreign_ownership_restricted",
         "price_outlier",
         "area_outlier",
         "duplicate_listing",
@@ -143,7 +141,7 @@ class AgentState(BaseModel):
         compliance_flags: Accumulated compliance flags from the Risk Agent.
         compliance_report: Final narrative compliance report.
         market_notes: Market-level notes that apply to every listing in the
-            run (e.g. foreign ownership), kept out of per-listing flags.
+            run (e.g. non-Saudi ownership zones), kept out of per-listing flags.
         investment_report: Final investment-grade due diligence report.
         use_mock_data: Per-run data mode — True sources the mock dataset,
             False runs live Brave searches.

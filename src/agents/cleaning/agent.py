@@ -19,7 +19,6 @@ from pydantic import ValidationError
 
 from src.agents.cleaning.normalizer import (
     compute_price_per_sqm,
-    extract_rera_number,
     normalize_district,
     normalize_property_type,
     parse_area_sqm,
@@ -35,9 +34,6 @@ from src.core.logging_setup import get_logger
 from src.core.state import AgentState, CleanedListing, RawListing
 
 logger = get_logger(__name__)
-
-_FOREIGN_OWNERSHIP_APPROVED_ZONES = {"KAFD", "Diplomatic_Quarter", "DQ"}
-
 
 def _strip_code_fences(content: str) -> str:
     """Remove surrounding Markdown code fences from an LLM response.
@@ -70,26 +66,6 @@ def _deterministic_pass(raw_listings: list[RawListing]) -> list[dict[str, Any]]:
         listing_dict = raw_listing.model_dump()
         price_sar = parse_price_sar(listing_dict.get("raw_price"))
         area_sqm = parse_area_sqm(listing_dict.get("raw_area"))
-
-        # Level 1: Try regex extraction from rera_number field
-        raw_rera = listing_dict.get("rera_number")
-        rera = extract_rera_number(raw_rera) if raw_rera else None
-
-        # Level 2: If not found, try extracting from description
-        if not rera:
-            rera = extract_rera_number(
-                listing_dict.get("raw_description") or ""
-            )
-
-        # Level 3: If raw_rera exists and looks like a number,
-        # use it directly even if regex didn't match perfectly
-        if not rera and raw_rera:
-            cleaned_raw = str(raw_rera).strip()
-            if cleaned_raw and cleaned_raw.lower() not in (
-                "none", "null", "", "n/a"
-            ):
-                rera = cleaned_raw
-
         results.append(
             {
                 "listing_id": listing_dict.get("listing_id") or f"unknown-{idx}",
@@ -102,8 +78,8 @@ def _deterministic_pass(raw_listings: list[RawListing]) -> list[dict[str, Any]]:
                 "property_type": normalize_property_type(
                     listing_dict.get("raw_property_type")
                 ),
-                "rera_number": rera,
                 "is_waqf": listing_dict.get("is_waqf", False),
+                "ad_licence_number": listing_dict.get("ad_licence_number"),
                 "portal": listing_dict.get("portal"),
                 "price_source": listing_dict.get("price_source"),
                 "area_source": listing_dict.get("area_source"),
@@ -206,9 +182,8 @@ def _merge_entry(
         "price_per_sqm": entry["price_per_sqm"],
         "district": district,
         "property_type": property_type,
-        "rera_number": entry["rera_number"],
         "is_waqf": entry["is_waqf"],
-        "is_foreign_ownership_restricted": district not in _FOREIGN_OWNERSHIP_APPROVED_ZONES,
+        "ad_licence_number": entry.get("ad_licence_number"),
         "normalized_at": normalized_at,
         "portal": entry.get("portal"),
         "price_source": entry.get("price_source"),

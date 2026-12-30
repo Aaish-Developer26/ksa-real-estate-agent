@@ -69,7 +69,6 @@ class ListingResponse(BaseModel):
     price_per_sqm: float
     district: str
     property_type: str
-    rera_number: str | None
     is_waqf: bool
 
 

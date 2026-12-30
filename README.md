@@ -4,7 +4,7 @@
 > real estate listing data from the Riyadh, Saudi Arabia market,
 > normalizes it against a strict investment schema, runs quantitative
 > analysis to surface undervalued assets, flags regulatory compliance
-> risks under Saudi RERA law, and delivers structured investment-grade
+> risks under Saudi (REGA) rules, and delivers structured investment-grade
 > due diligence reports — autonomously.
 
 Built as a cornerstone portfolio project targeting **senior AI Engineering
@@ -39,8 +39,8 @@ Riyadh's real estate market is **informationally inefficient**:
 
 - Listing data is fragmented across multiple Arabic and English platforms
 - Prices for comparable properties vary wildly with no benchmark reference
-- Regulatory risks (RERA compliance, Waqf properties, foreign ownership
-  restrictions) are buried in unstructured listing text
+- Regulatory risks (advertisement licences, Waqf properties, non-Saudi
+  ownership zones) are buried in unstructured listing text
 - No retail investor has the analytical infrastructure to identify
   genuinely undervalued assets before institutional buyers do
 
@@ -90,11 +90,11 @@ OUTPUT: Structured investment report with:
 
 ✅ Ranked undervalued listings (>20% below district avg)
 
-✅ RERA compliance flags
+✅ REGA advertisement-licence reminder (licence numbers kept as text, not verified)
 
 ✅ Waqf property warnings
 
-✅ Foreign ownership restriction alerts
+✅ Non-Saudi ownership zone note (per-district status: unverified)
 
 ✅ Statistical outlier detection (fraud indicators)
 
@@ -325,9 +325,9 @@ Client polls GET /analyze/{run_id} → receives report
                 │                 │
                 │ compliance_     │
                 │ tools.py:       │
-                │ ├─ RERA check   │
                 │ ├─ Waqf flag    │
-                │ ├─ Foreign own. │
+                │ ├─ Outlier/dup. │
+                │ ├─ Zone note    │
                 │ └─ VAT check    │
                 └────────┬────────┘
                          │ compliance_flags []
@@ -349,9 +349,9 @@ Client polls GET /analyze/{run_id} → receives report
 | Agent | LLM Role | Deterministic Role |
 |-------|----------|-------------------|
 | Sourcing | Query formulation, result structuring | Mock data filtering by district |
-| Cleaning | Arabic→English translation, type inference | Price parsing, area conversion, RERA regex |
+| Cleaning | Arabic→English translation, type inference | Price parsing, area conversion, plausibility drops |
 | Analyst | Investment narrative, opportunity ranking | Benchmark fallback from state (no LLM math) |
-| Risk | Flag generation from listing fields | `compliance_tools.py` rule evaluation |
+| Risk | none (0 LLM calls) | `compliance_tools.py` rule evaluation, verdict |
 
 **Core Design Rule:**
 > If a task relies on a fixed mathematical constant, defined syntactic
@@ -437,7 +437,7 @@ KSA-Real-Estate-Agent/
 
 │   │   │   ├── prompts.py           # Semantic-only prompt (translation, inference)
 
-│   │   │   └── normalizer.py        # Deterministic parsing (price, area, district, RERA)
+│   │   │   └── normalizer.py        # Deterministic parsing (price, area, district)
 
 │   │   ├── analyst/
 
@@ -457,7 +457,7 @@ KSA-Real-Estate-Agent/
 
 │   │   ├── quant_tools.py           # Stats: z-score, district benchmarks, opportunity rank
 
-│   │   └── compliance_tools.py      # Rules: RERA, Waqf, foreign ownership, VAT
+│   │   └── compliance_tools.py      # Rules: Waqf, outliers, duplicates, VAT
 
 │   │
 
@@ -930,17 +930,44 @@ Live runs use **public search-result snippets only**, via the Brave Search API.
   z-score (median/MAD; `OUTLIER_ROBUST_Z`, default 3.5). Flagged listings are
   never counted as undervalued opportunities; the Risk agent lists them as
   "suspect — verify" with the reason, and the Explorer shows a badge.
-- **Risk calibration**: a missing RERA number in a snippet is
-  `rera_unverified` (low), raised to high only with a real signal (price
-  outlier, duplicate listing). Foreign-ownership restriction that applies to
-  every listing of a run becomes a market-level note in the report instead of
-  a per-listing flag.
+- **Risk calibration**: only real signals become flags (Waqf = critical;
+  price outlier and duplicate listing = medium "suspect — verify"; VAT = info).
+  See Phase 6E.3d for licences and ownership zones.
 - **Reports** use short listing ids (`BAYUT-88100288`) with the URL on its own
   line, never print districts without a usable benchmark, and state the data
   source (portal, price/area from title or snippet).
 - **Legacy cleanup**: `poetry run python -m scripts.mark_legacy_live_rows`
   lists live rows from before portal-based sourcing (dry run); `--apply` marks
-  them demo (`is_mock = true`), never deletes, and refuses `APP_ENV=production`.
+  them demo (`is_mock = true`); `--delete --apply` instead deletes them from
+  `cleaned_listings` and `price_history` in one transaction (raw listings are
+  kept). Both refuse `APP_ENV=production`.
+
+### Compliance accuracy (Phase 6E.3d)
+
+- **No RERA check.** RERA is Dubai's regulator; Riyadh listings fall under
+  REGA. Search snippets don't show advertisement licence numbers, so there is
+  no per-listing licence flag. The report's DATA SOURCE section carries one
+  note: verify each listing with REGA's advertisement licence inquiry before
+  acting. A number shown after "license"/"ترخيص" is stored as text
+  (`ad_licence_number`) and never verified.
+- **Non-Saudi ownership.** The law has been in force since January 2026, and
+  ownership is allowed only inside REGA-designated zones. The report gives a
+  neutral note, with each district's status from `src/core/ownership_zones.py`
+  (default `unverified`; the code never claims a district is in or out of a
+  zone). The Explorer drawer shows "Zone: verify" and the table has no badge.
+- **Verdict wording** fits snippet data: "No automated red flags — verify
+  each listing on the source page" (or the suspect/critical variants). The
+  risk agent is deterministic: **3 LLM calls per run** (cleaning 1,
+  analyst 2).
+- **Market analysis is built in code** from the benchmarks: display names
+  ("Al Malqa"), only districts with a benchmark, one sentence for the rest.
+  No LLM-written district claims.
+- **Riyadh context required for district matches.** A result must mention
+  Riyadh (الرياض) in its title, snippet or URL; Bayut districts come from the
+  title's "in <district>, <area>" only. "Al Nakhil, Rumah" is dropped as
+  `not_riyadh` instead of matching Al Nakheel.
+- Old `missing_rera`, `rera_unverified` and `foreign_ownership_restricted`
+  rows in the database are filtered out of analytics, not deleted.
 
 ---
 
@@ -993,6 +1020,7 @@ risk_faithfulness:      0.87  [PASS ≥0.75]
 | Phase 6E.3a | Worker logs visible; sourcing report per run; fail-loud sourcing; display-name queries | ✅ |
 | Phase 6E.3b | Real single listings from search snippets: portal URL classifier, deterministic price/area extraction, over-fetch with query budget, 0 LLM calls in sourcing | ✅ |
 | Phase 6E.3c | Data sanity: plausibility drops, robust outlier flags, calibrated risk, report fixes, per-step durations | ✅ |
+| Phase 6E.3d | Compliance accuracy: REGA licence note (no RERA), neutral ownership-zone note, snippet-appropriate verdict, deterministic market summary, Riyadh-context district matching | ✅ |
 | Phase 7 | Next.js dashboard upgrade, advanced analytics | 📋 |
 | Phase 8 | Live data integration (Aqar.sa, Bayut.sa) | 📋 |
 

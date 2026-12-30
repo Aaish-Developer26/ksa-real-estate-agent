@@ -35,16 +35,13 @@ export function severityBadge(severity: Severity): BadgeSpec {
   return RISK_BADGES[severity];
 }
 
-/** Regulatory badges shown when the listing data carries them (RERA, Waqf, foreign ownership). */
-export function listingFlagBadges(
-  listing: Pick<AnalyticsListing, "rera_number" | "is_waqf" | "is_foreign_ownership_restricted">,
-): BadgeSpec[] {
-  const badges: BadgeSpec[] = [
-    listing.rera_number ? { label: "RERA", tone: "primary" } : { label: "No RERA", tone: "warn" },
-  ];
-  if (listing.is_waqf) badges.push({ label: "Waqf", tone: "warn" });
-  if (listing.is_foreign_ownership_restricted) badges.push({ label: "Foreign restricted", tone: "neutral" });
-  return badges;
+/**
+ * Regulatory badges backed by the listing data — only Waqf today. Advertisement
+ * licences (REGA) aren't visible in search snippets and ownership-zone status
+ * is never claimed, so neither gets a per-listing badge.
+ */
+export function listingFlagBadges(listing: Pick<AnalyticsListing, "is_waqf">): BadgeSpec[] {
+  return listing.is_waqf ? [{ label: "Waqf", tone: "warn" }] : [];
 }
 
 /** Shown for a price/m² outlier: an apparent discount that must be verified, not an opportunity. */
