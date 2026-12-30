@@ -252,6 +252,23 @@ def benchmark_lines(state: AgentState) -> list[str]:
     return lines
 
 
+COMMENTARY_LABEL = "Written by the LLM from the computed figures above (fact-checked: no new numbers, no listing picks)."
+
+
+def commentary_lines(state: AgentState) -> list[str]:
+    """ANALYST COMMENTARY section: the fact-checked LLM text, clearly labeled.
+
+    Args:
+        state: State after the analyst.
+
+    Returns:
+        Report lines; says so when there is no commentary.
+    """
+    if not state.analysis_summary:
+        return ["None (commentary off, failed, or rejected by the fact check)."]
+    return [COMMENTARY_LABEL, state.analysis_summary]
+
+
 def build_investment_report(state: AgentState) -> str:
     """Assemble the final report from all agent outputs.
 
@@ -284,6 +301,10 @@ def build_investment_report(state: AgentState) -> str:
         "not a flagged outlier (decided in code).",
         "Listings:",
         *opportunity_lines(state.undervalued_listing_ids, state.cleaned_listings, state.district_benchmarks),
+        "",
+        "ANALYST COMMENTARY",
+        "──────────────────",
+        *commentary_lines(state),
         "",
         "COMPLIANCE SUMMARY",
         "──────────────────",

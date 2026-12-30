@@ -84,6 +84,19 @@ def canonical_district(raw_location: str | None) -> str | None:
     return None
 
 
+def mentioned_districts(text: str) -> set[str]:
+    """Every canonical district a text names (whole-word alias matches).
+
+    Args:
+        text: Free text, e.g. an LLM commentary.
+
+    Returns:
+        Canonical district names found.
+    """
+    normalised = _normalise(text)
+    return {canonical for pattern, canonical in _alias_patterns() if pattern.search(normalised)}
+
+
 def display_name(district: str) -> str:
     """Human-readable name of a district, as used in search queries and reports.
 

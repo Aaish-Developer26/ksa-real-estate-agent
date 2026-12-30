@@ -7,7 +7,8 @@ run is saved). A listing is undervalued when its discount vs that benchmark
 is at least ``UNDERVALUED_DISCOUNT``, the district has at least
 ``OUTLIER_MIN_DISTRICT_LISTINGS`` listings and the listing is not a flagged
 outlier. All of it lives in ``src.tools.quant_tools``; the LLM selects
-nothing and may only write an optional commentary the report never uses.
+nothing. With ``ANALYST_COMMENTARY`` (default on) it writes a short,
+fact-checked commentary from the aggregate numbers (``commentary.py``).
 """
 
 from __future__ import annotations
@@ -16,8 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from src.agents.analyst.prompts import build_commentary_prompt
-from src.core import llm
+from src.agents.analyst.commentary import build_facts, write_commentary
 from src.core.config import get_settings
 from src.core.exceptions import DataLayerError
 from src.core.logging_setup import get_logger
@@ -115,30 +115,6 @@ async def stored_points(state: AgentState) -> list[PricePoint]:
         return []
 
 
-async def commentary(valuation: RunValuation, model: str, run_id: str) -> str:
-    """Optional short LLM commentary on the computed valuation.
-
-    Args:
-        valuation: The run's valuation (the only facts the LLM gets).
-        model: LiteLLM model id.
-        run_id: For logs.
-
-    Returns:
-        The commentary, or "" if the call fails (the run goes on).
-    """
-    facts = {
-        "benchmarks_sar_per_sqm": {d: b.model_dump() for d, b in valuation.benchmarks.items()},
-        "undervalued_threshold_pct": valuation.threshold_pct,
-        "undervalued_listing_ids": valuation.undervalued_ids,
-    }
-    try:
-        response = await llm.acompletion(model=model, messages=build_commentary_prompt(facts), temperature=0.0)
-    except Exception:
-        logger.warning("Analyst commentary failed — skipped", exc_info=True, extra={"run_id": run_id})
-        return ""
-    return (response.choices[0].message.content or "").strip()
-
-
 async def analyst_node(state: AgentState) -> dict[str, Any]:
     """Execute the Analyst Agent node (deterministic valuation).
 
@@ -158,9 +134,14 @@ async def analyst_node(state: AgentState) -> dict[str, Any]:
         settings.outlier_min_district_listings,
         settings.undervalued_discount,
     )
-    summary = (
-        await commentary(valuation, settings.litellm_model, state.run_id) if settings.analyst_commentary else ""
-    )
+    summary = ""
+    if settings.analyst_commentary:
+        facts = build_facts(
+            valuation.benchmarks, valuation.undervalued_ids, state.cleaned_listings, state.districts,
+            valuation.threshold_pct,
+        )
+        listing_ids = [listing.listing_id for listing in state.cleaned_listings]
+        summary = await write_commentary(facts, listing_ids, settings.litellm_model, state.run_id)
     logger.info(
         "Analyst agent completed",
         extra={

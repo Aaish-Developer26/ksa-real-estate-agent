@@ -1,7 +1,9 @@
 import { RotateCcw } from "lucide-react";
 
+import { useMeta } from "../../api/hooks";
 import type { DataMode } from "../../api/types";
 import { useDebouncedDraft } from "../../hooks/useDebouncedDraft";
+import { undervaluedRuleLabel } from "../../lib/valuation";
 import { DistrictSelect } from "../filters/DistrictSelect";
 import { PropertyTypeSelect } from "../filters/PropertyTypeSelect";
 import { RangeField } from "../ui/RangeField";
@@ -19,6 +21,7 @@ interface ExplorerFiltersProps {
 
 /** Every filter change returns to page 1. */
 export function ExplorerFilters({ mode, state, onChange }: ExplorerFiltersProps) {
+  const { data: meta } = useMeta(mode);
   const [minDiscount, setMinDiscount] = useDebouncedDraft(state.minDiscount, (value) =>
     onChange({ minDiscount: value, page: 1 }),
   );
@@ -29,7 +32,7 @@ export function ExplorerFilters({ mode, state, onChange }: ExplorerFiltersProps)
       <PropertyTypeSelect mode={mode} value={state.type} onChange={(type) => onChange({ type, page: 1 })} />
       <Switch
         label="Undervalued only"
-        description="≥ 20% below median"
+        description={undervaluedRuleLabel(meta?.undervalued_threshold_pct)}
         checked={state.undervalued}
         onChange={(undervalued) => onChange({ undervalued, page: 1 })}
       />

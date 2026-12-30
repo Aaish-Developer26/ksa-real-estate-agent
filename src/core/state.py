@@ -143,8 +143,9 @@ class AgentState(BaseModel):
         undervalued_threshold_pct: The ``UNDERVALUED_DISCOUNT`` the run used.
         undervalued_listing_ids: Undervalued listing ids, decided in code
             (largest discount first).
-        analysis_summary: Optional short LLM commentary ("" when off); the
-            report never uses it.
+        analysis_summary: Fact-checked LLM commentary written from the
+            computed numbers ("" when off, failed or rejected); shown only in
+            the report's ANALYST COMMENTARY section.
         compliance_flags: Accumulated compliance flags from the Risk Agent.
         compliance_report: Final narrative compliance report.
         market_notes: Market-level notes that apply to every listing in the

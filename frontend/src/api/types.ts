@@ -126,6 +126,8 @@ export interface PropertyTypeOption {
 export interface MetaResponse {
   districts: DistrictOption[];
   property_types: PropertyTypeOption[];
+  /** UNDERVALUED_DISCOUNT setting: discount vs district median that counts as undervalued. */
+  undervalued_threshold_pct: number;
 }
 
 export interface HealthResponse {

@@ -295,7 +295,8 @@ async def get_meta(repo: Repo, data_mode: DataModeParam = "live") -> MetaRespons
         MetaResponse with listing counts, each list sorted by name.
     """
     with _endpoint_scope("meta", {"data_mode": data_mode}):
-        return MetaResponse.model_validate(await repo.get_meta(is_mock=_is_mock(data_mode)))
+        meta = await repo.get_meta(is_mock=_is_mock(data_mode))
+        return MetaResponse.model_validate({**meta, "undervalued_threshold_pct": get_settings().undervalued_discount})
 
 
 @router.get("/districts", response_model=DistrictsResponse)

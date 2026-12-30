@@ -131,7 +131,11 @@ def test_market_summary_is_built_in_code_from_benchmarks() -> None:
 
 def test_report_never_uses_llm_summary_or_underscored_names() -> None:
     report = build_investment_report(STATE)
-    assert "LLM says" not in report and "_" not in report.split("MARKET ANALYSIS")[1].split("DISTRICT")[0]
+    market = report.split("MARKET ANALYSIS")[1].split("DISTRICT")[0]
+    assert "LLM says" not in market and "_" not in market
+    # The commentary appears only in its own labeled section (6E.3e).
+    assert report.count("LLM says") == 1
+    assert "LLM says" in report.split("ANALYST COMMENTARY")[1].split("COMPLIANCE SUMMARY")[0]
     assert "Al Malqa" not in report.split("MARKET ANALYSIS")[1].split("INVESTMENT OPPORTUNITIES")[0]
 
 

@@ -3,6 +3,7 @@ import { Suspense, lazy } from "react";
 
 import { useHeatmap } from "../../api/hooks";
 import { useDataMode } from "../../hooks/useDataMode";
+import { HEATMAP_SUBTITLE } from "../../lib/valuation";
 import { Card } from "../ui/Card";
 import { CardHeader } from "../ui/CardHeader";
 import { EmptyState } from "../ui/EmptyState";
@@ -22,7 +23,7 @@ export function HeatmapCard() {
 
   return (
     <Card className="min-w-0">
-      <CardHeader title="Price heatmap" subtitle="Median price per m² (SAR) by district and property type" />
+      <CardHeader title="Price heatmap" subtitle={HEATMAP_SUBTITLE} />
       <QueryContent
         query={query}
         skeleton={skeleton}

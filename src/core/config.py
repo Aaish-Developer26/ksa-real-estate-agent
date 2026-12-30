@@ -90,8 +90,9 @@ class Settings(BaseSettings):
         undervalued_discount: Discount vs the district benchmark (percent,
             e.g. 20 = 20% below the median) at or above which a listing is
             undervalued. Decided in code, never by the LLM.
-        analyst_commentary: Let the analyst LLM write an optional short
-            commentary (one call). Off by default; the report never uses it.
+        analyst_commentary: Let the analyst LLM write a short commentary
+            from the computed numbers (one call, fact-checked, shown in its
+            own report section). On by default.
     """
 
     # LLM Configuration — keys are optional; the active provider's is validated below.
@@ -141,7 +142,7 @@ class Settings(BaseSettings):
 
     # Valuation (analyst, report and analytics API share these).
     undervalued_discount: float = Field(default=20.0, gt=0, lt=100)
-    analyst_commentary: bool = False
+    analyst_commentary: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",

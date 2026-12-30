@@ -194,3 +194,6 @@ class MetaResponse(BaseModel):
 
     districts: list[DistrictOption]
     property_types: list[PropertyTypeOption]
+    undervalued_threshold_pct: float = Field(
+        default=20.0, description="UNDERVALUED_DISCOUNT: discount vs the district median that counts as undervalued"
+    )

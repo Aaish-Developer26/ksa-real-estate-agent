@@ -27,6 +27,7 @@ from src.tools.quant_tools import (
 )
 
 AGENT = "src.agents.analyst.agent"
+LLM = "src.agents.analyst.commentary.llm.acompletion"
 POINTS = f"{AGENT}.AnalyticsRepository.get_latest_price_points"
 
 
@@ -132,7 +133,7 @@ STATE = AgentState(run_id="run-1", use_mock_data=False, districts=["Olaya", "Al_
 
 
 async def test_same_input_gives_the_same_report() -> None:
-    with patch(f"{AGENT}.llm.acompletion", AsyncMock(side_effect=AssertionError("no LLM call"))):
+    with patch(LLM, AsyncMock(side_effect=AssertionError("no LLM call"))):
         reports = [await run_pipeline(STATE) for _ in range(3)]
     assert reports[0] == reports[1] == reports[2]
     assert "Olaya: 10,250 (median of 6 live listings, outliers excluded)" in reports[0]
@@ -140,24 +141,68 @@ async def test_same_input_gives_the_same_report() -> None:
     assert "R2 — Olaya · villa · 7,000 SAR/m² (32% below median)" in reports[0]
 
 
-async def test_commentary_is_optional_and_never_changes_the_report() -> None:
+def llm_reply(text: str) -> AsyncMock:
     reply = MagicMock()
-    reply.choices = [MagicMock(message=MagicMock(content="Buy R4 now, Al Malqa is cheapest."))]
-    llm_call = AsyncMock(return_value=reply)
-    with patch(f"{AGENT}.llm.acompletion", llm_call):
-        with_commentary = await run_pipeline(STATE, analyst_commentary=True)
-        with patch(f"{AGENT}.get_settings", return_value=settings(analyst_commentary=True)), \
-                patch(POINTS, AsyncMock(return_value=STORED)):
-            update = await analyst_node(STATE)
-    assert llm_call.await_count == 2
-    assert update["analysis_summary"] == "Buy R4 now, Al Malqa is cheapest."
-    assert update["undervalued_listing_ids"] == ["R2"]
-    assert with_commentary == await run_pipeline(STATE)
-    assert "Buy R4" not in with_commentary
+    reply.choices = [MagicMock(message=MagicMock(content=text))]
+    return AsyncMock(return_value=reply)
+
+
+GROUNDED = ("Olaya has a benchmark of 10,250 SAR/m² from 6 listings; 1 of the 4 Olaya listings in this run "
+            "is at least 20% below it. 1 selected district had too few listings for a benchmark.")
+
+
+def section(report: str, title: str) -> str:
+    return report.split(title + "\n")[1].split("\n\n")[0]
+
+
+async def test_grounded_commentary_gets_its_own_labeled_section() -> None:
+    llm_call = llm_reply(GROUNDED)
+    with patch(LLM, llm_call):
+        report = await run_pipeline(STATE, analyst_commentary=True)
+    assert llm_call.await_count == 1
+    body = section(report, "ANALYST COMMENTARY")
+    assert "Written by the LLM from the computed figures above (fact-checked" in body
+    assert GROUNDED in body and report.count(GROUNDED) == 1
+    # Every other section is identical with or without the commentary.
+    without = await run_pipeline(STATE)
+    assert report.replace(body, "") == without.replace(section(without, "ANALYST COMMENTARY"), "")
+    assert "None (commentary off, failed, or rejected by the fact check)." in without
+
+
+async def test_commentary_only_gets_aggregate_facts_no_listing_ids() -> None:
+    llm_call = llm_reply(GROUNDED)
+    with patch(LLM, llm_call):
+        await run_pipeline(STATE, analyst_commentary=True)
+    prompt = llm_call.await_args.kwargs["messages"][1]["content"]
+    assert "R2" not in prompt and "listing_id" not in prompt
+    assert '"benchmark_median_sar_per_sqm": 10250' in prompt and '"undervalued_threshold_pct": 20.0' in prompt
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("Olaya's benchmark is 10,500 SAR/m².", "number not in the facts: 10,500"),
+        ("Olaya is 25% cheaper than average.", "number not in the facts: 25"),
+        ("R2 is the best deal in Olaya.", "names a listing"),
+        ("BAYUT-88105543 stands out.", "names a listing"),
+        ("Al Malqa looks cheap.", "names a district without a benchmark: Al Malqa"),
+    ],
+)
+async def test_ungrounded_commentary_is_rejected(text: str, problem: str) -> None:
+    from src.agents.analyst.commentary import build_facts, grounding_problems
+
+    valuation = value_run(RUN, STORED, 5, 20.0)
+    facts = build_facts(valuation.benchmarks, valuation.undervalued_ids, RUN, STATE.districts, 20.0)
+    assert problem in grounding_problems(text, facts, [c.listing_id for c in RUN])
+    assert grounding_problems(GROUNDED, facts, [c.listing_id for c in RUN]) == []
+    with patch(LLM, llm_reply(text)), patch(f"{AGENT}.get_settings", return_value=settings(analyst_commentary=True)), \
+            patch(POINTS, AsyncMock(return_value=STORED)):
+        update = await analyst_node(STATE)
+    assert update["analysis_summary"] == "" and update["undervalued_listing_ids"] == ["R2"]
 
 
 async def test_commentary_failure_is_skipped() -> None:
-    with patch(f"{AGENT}.llm.acompletion", AsyncMock(side_effect=RuntimeError("rate limited"))), \
+    with patch(LLM, AsyncMock(side_effect=RuntimeError("rate limited"))), \
             patch(f"{AGENT}.get_settings", return_value=settings(analyst_commentary=True)), \
             patch(POINTS, AsyncMock(return_value=STORED)):
         update = await analyst_node(STATE)
@@ -223,6 +268,6 @@ def test_undervalued_discount_setting_default(monkeypatch: pytest.MonkeyPatch, t
     base: dict[str, Any] = {"postgres_url": "postgresql://u:p@db/x", "postgres_user": "u", "postgres_password": "p",
                             "postgres_db": "x", "litellm_model": "groq/llama", "groq_api_key": "k"}
     defaults = Settings(**base, _env_file=None)  # type: ignore[call-arg]
-    assert (defaults.undervalued_discount, defaults.analyst_commentary) == (20.0, False)
+    assert (defaults.undervalued_discount, defaults.analyst_commentary) == (20.0, True)
     monkeypatch.setenv("UNDERVALUED_DISCOUNT", "25")
     assert Settings(**base, _env_file=None).undervalued_discount == 25.0  # type: ignore[call-arg]

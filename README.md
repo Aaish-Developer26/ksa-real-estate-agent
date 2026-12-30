@@ -348,7 +348,7 @@ Client polls GET /analyze/{run_id} → receives report
 |-------|----------|-------------------|
 | Sourcing | Query formulation, result structuring | Mock data filtering by district |
 | Cleaning | Arabic→English translation, type inference | Price parsing, area conversion, plausibility drops |
-| Analyst | optional commentary only (off by default) | median benchmark, discount and undervalued picks in `quant_tools.py` |
+| Analyst | fact-checked commentary from computed numbers (no picks) | median benchmark, discount and undervalued picks in `quant_tools.py` |
 | Risk | none (0 LLM calls) | `compliance_tools.py` rule evaluation, verdict |
 
 **Core Design Rule:**
@@ -981,11 +981,25 @@ Live runs use **public search-result snippets only**, via the Brave Search API.
 - **"Undervalued" is decided in code**: discount vs the benchmark ≥
   `UNDERVALUED_DISCOUNT` (default 20%), a benchmark exists, and the listing
   is not a flagged outlier. Listed largest discount first.
-- The LLM selects nothing. `ANALYST_COMMENTARY=true` lets it write an
-  optional short commentary (one call, stored as `analysis_summary`); the
-  report never uses it. Default off: **1 LLM call per run** (cleaning).
+- The LLM selects nothing. With `ANALYST_COMMENTARY=true` (default) it
+  writes a short commentary from aggregate facts only (benchmarks, counts,
+  threshold; no listing ids). Code fact-checks it: every number must be in
+  the facts, no listing may be named, and only districts with a benchmark may
+  be named. Otherwise it is dropped. It is shown only in the report's own
+  labeled **ANALYST COMMENTARY** section. **2 LLM calls per run** (cleaning 1,
+  commentary 1); `ANALYST_COMMENTARY=false` makes it 1.
 - The report says "median of N live listings, outliers excluded" for each
-  benchmark and shows each opportunity's discount. Same input → same report.
+  benchmark and shows each opportunity's discount. Same input → same report
+  (apart from the commentary text).
+- `/api/v1/analytics/meta` returns `undervalued_threshold_pct`, so the
+  Explorer's "Undervalued only" hint and the Overview empty state follow
+  `UNDERVALUED_DISCOUNT`. The heatmap is a different view: medians per
+  district and property type over all valid listings, outliers included.
+- **One-off cleanup**: `poetry run python -m scripts.remove_misplaced_live_listings`
+  lists the live rows of BAYUT-88102409 (Al Yasmin, stored as Olaya) and
+  BAYUT-88053218 (Rumah, stored as Al Nakheel). This is a dry run. `--apply` deletes their
+  `cleaned_listings` and `price_history` rows in one transaction (raw
+  listings are kept). It refuses `APP_ENV=production`.
 
 ---
 
@@ -1039,7 +1053,7 @@ risk_faithfulness:      0.87  [PASS ≥0.75]
 | Phase 6E.3b | Real single listings from search snippets: portal URL classifier, deterministic price/area extraction, over-fetch with query budget, 0 LLM calls in sourcing | ✅ |
 | Phase 6E.3c | Data sanity: plausibility drops, robust outlier flags, calibrated risk, report fixes, per-step durations | ✅ |
 | Phase 6E.3d | Compliance accuracy: REGA licence note (no RERA), neutral ownership-zone note, snippet-appropriate verdict, deterministic market summary, Riyadh-context district matching | ✅ |
-| Phase 6E.3e | Deterministic valuation: one shared median benchmark (analyst, report, API), undervalued decided in code, LLM commentary optional | ✅ |
+| Phase 6E.3e | Deterministic valuation: one shared median benchmark (analyst, report, API), undervalued decided in code, fact-checked LLM commentary section, threshold via /meta, misplaced-listing cleanup | ✅ |
 | Phase 7 | Next.js dashboard upgrade, advanced analytics | 📋 |
 | Phase 8 | Live data integration (Aqar.sa, Bayut.sa) | 📋 |
 

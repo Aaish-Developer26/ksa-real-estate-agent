@@ -1,9 +1,10 @@
 import { ArrowRight, TrendingDown } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { useListings } from "../../api/hooks";
+import { useListings, useMeta } from "../../api/hooks";
 import { useDataMode } from "../../hooks/useDataMode";
 import { withDataMode } from "../../lib/dataMode";
+import { noUndervaluedText } from "../../lib/valuation";
 import { ListingsTable } from "../listings/ListingsTable";
 import { Card } from "../ui/Card";
 import { CardHeader } from "../ui/CardHeader";
@@ -26,6 +27,7 @@ function TableSkeleton() {
 export function UndervaluedList() {
   const [mode] = useDataMode();
   const query = useListings({ data_mode: mode, undervalued_only: true, limit: TOP_N });
+  const { data: meta } = useMeta(mode);
   const viewAll = (
     <Link
       to={withDataMode("/explorer", mode)}
@@ -47,7 +49,7 @@ export function UndervaluedList() {
           <EmptyState
             icon={TrendingDown}
             title="No undervalued listings"
-            description="No listing is currently at least 20% below its district median price per m²."
+            description={noUndervaluedText(meta?.undervalued_threshold_pct)}
           />
         }
       >

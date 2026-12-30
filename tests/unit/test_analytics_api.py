@@ -350,7 +350,14 @@ def test_listing_detail_rejects_invalid_id(empty_repo: FakeAnalyticsRepository) 
 def test_meta_empty_db(empty_repo: FakeAnalyticsRepository) -> None:
     resp = client.get(f"{BASE}/meta")
     assert resp.status_code == 200
-    assert resp.json() == {"districts": [], "property_types": []}
+    assert resp.json() == {"districts": [], "property_types": [], "undervalued_threshold_pct": 20.0}
+
+
+def test_meta_threshold_follows_the_setting(empty_repo: FakeAnalyticsRepository) -> None:
+    from unittest.mock import patch as _patch
+
+    with _patch("src.api.routes.analytics.get_settings", return_value=type("S", (), {"undervalued_discount": 25.0})()):
+        assert client.get(f"{BASE}/meta").json()["undervalued_threshold_pct"] == 25.0
 
 
 def test_meta_seeded(seeded_repo: FakeAnalyticsRepository) -> None:
